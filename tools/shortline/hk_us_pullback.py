@@ -38,7 +38,7 @@ def completed_cutoff(market, now=None):
     return now.date() if now.time() >= time(16, 15) else now.date() - timedelta(days=1)
 
 
-def evaluate(frame, ticker, market, cutoff):
+def _features(frame, ticker, market, cutoff):
     required = ["Close", "Adj Close", "Volume"]
     if not set(required).issubset(frame.columns):
         return None, "missing_columns"
@@ -59,26 +59,104 @@ def evaluate(frame, ticker, market, cutoff):
     pullback = 1 - close / float(c.iloc[-6:-1].max())
     liquidity = float((h["Close"] * v).iloc[-21:-1].median())
     vol = float(c.pct_change().tail(20).std())
-    if not ma5 > ma10 > ma20 > previous_ma20:
-        return None, "trend_filter"
-    if not 0 <= gap <= 0.05 or not 0.01 <= pullback <= 0.08:
-        return None, "pullback_filter"
-    if ratio > 0.8:
-        return None, "volume_filter"
-    if liquidity < MIN_AMOUNT[market] or not math.isfinite(vol) or vol > 0.05:
-        return None, "liquidity_or_volatility_filter"
-    # Heuristic scores, not probabilities. All components bounded 0–1.
-    trend = min(1, max(0, (ma20 / previous_ma20 - 1) / 0.025))
-    score = 35 * trend + 25 * (1 - ratio / 0.8) + 25 * (1 - gap / 0.05) + 15 * (1 - vol / 0.05)
     return {"symbol": ticker, "market": market, "bar_date": str(pd.Timestamp(h.index[-1]).date()),
             "raw_close": round(float(h["Close"].iloc[-1]), 4), "adjusted_ma5": round(ma5, 4),
             "adjusted_ma10": round(ma10, 4), "adjusted_ma20": round(ma20, 4),
             "volume_ratio_prior20": round(ratio, 4), "pullback_pct": round(100 * pullback, 3),
             "median_daily_amount_prior20": round(liquidity), "daily_volatility_pct": round(vol * 100, 3),
-            "score": round(score, 3)}, "passed"
+            "_ma5": ma5, "_ma10": ma10, "_ma20": ma20, "_prev20": previous_ma20,
+            "_gap": gap, "_ratio": ratio, "_pullback": pullback, "_liq": liquidity, "_vol": vol,
+            "_close": close, "_prev_close": float(c.iloc[-2]),
+            "_prior_high20": float(c.iloc[-21:-1].max()),
+            "_prev_ma5": float(c.iloc[-6:-1].mean()),
+            "_prev_ma10": float(c.iloc[-11:-1].mean())}, "valid"
 
 
-def scan(market, tickers, limit=5, now=None, downloader=None):
+def _risk_ok(f):
+    return f["_liq"] >= MIN_AMOUNT[f["market"]] and math.isfinite(f["_vol"]) and f["_vol"] <= 0.05
+
+
+def _clip(x):
+    return min(1.0, max(0.0, x))
+
+
+def _public(f, strategy, score, **extra):
+    return {**{k: v for k, v in f.items() if not k.startswith("_")},
+            "strategy": strategy, "score": round(score, 3), **extra}
+
+
+PRIMARY = "shrink_pullback_pilot"
+BREAKOUT = "volume_breakout_pilot"
+RECOVERY = "trend_recovery_pilot"
+
+
+def _strict(f):
+    ma5, ma10, ma20, prev = (f[k] for k in ("_ma5", "_ma10", "_ma20", "_prev20"))
+    gap, ratio, pullback, vol = (f[k] for k in ("_gap", "_ratio", "_pullback", "_vol"))
+    if not ma5 > ma10 > ma20 > prev:
+        return None, "trend_filter"
+    if not 0 <= gap <= 0.05 or not 0.01 <= pullback <= 0.08:
+        return None, "pullback_filter"
+    if ratio > 0.8:
+        return None, "volume_filter"
+    if not _risk_ok(f):
+        return None, "liquidity_or_volatility_filter"
+    score = 35 * _clip((ma20 / prev - 1) / 0.025) + 25 * (1 - ratio / 0.8) + 25 * (1 - gap / 0.05) + 15 * (1 - vol / 0.05)
+    return _public(f, PRIMARY, score, signal="qualified"), "passed"
+
+
+def evaluate(frame, ticker, market, cutoff):
+    f, reason = _features(frame, ticker, market, cutoff)
+    return _strict(f) if f is not None else (None, reason)
+
+
+def _alternative(f, strategy):
+    if not _risk_ok(f):
+        return None
+    gap, ratio, vol = f["_gap"], f["_ratio"], f["_vol"]
+    slope = f["_ma20"] / f["_prev20"] - 1
+    move = f["_close"] / f["_prev_close"] - 1
+    if strategy == BREAKOUT:
+        breakout = f["_close"] / f["_prior_high20"] - 1
+        if not (f["_ma5"] > f["_ma10"] > f["_ma20"] and slope > 0
+                and 0 < breakout <= 0.04 and 0 < gap <= 0.12
+                and 1.5 <= ratio <= 4 and 0 < move <= 0.06):
+            return None
+        score = 35 * _clip(slope / 0.025) + 25 * _clip((ratio - 1.5) / 2.5) + 25 * (1 - breakout / 0.04) + 15 * (1 - vol / 0.05)
+    elif strategy == RECOVERY:
+        # Early repair, not a falling-knife reversal: require short MA crossover,
+        # a rising close above MA5, and proximity to MA20 with limited downside.
+        if not (f["_prev_ma5"] <= f["_prev_ma10"] and f["_ma5"] > f["_ma10"]
+                and f["_close"] > f["_ma5"] and -0.03 <= gap <= 0.05
+                and slope >= -0.02 and 0 < move <= 0.06 and 0.8 <= ratio <= 2.5):
+            return None
+        score = 35 * _clip((slope + 0.02) / 0.045) + 25 * _clip(move / 0.06) + 25 * (1 - abs(gap) / 0.05) + 15 * (1 - vol / 0.05)
+    else:
+        raise ValueError("Unknown alternative strategy")
+    return _public(f, strategy, score, signal="qualified")
+
+
+def _near(f):
+    # Observations must still meet data and risk gates. Never treated as qualified.
+    if not _risk_ok(f):
+        return None
+    gaps = [
+        ("MA5_not_above_MA10", max(0., (f["_ma10"] - f["_ma5"]) / f["_ma10"]) + (1e-8 if f["_ma5"] <= f["_ma10"] else 0)),
+        ("MA10_not_above_MA20", max(0., (f["_ma20"] - f["_ma10"]) / f["_ma20"]) + (1e-8 if f["_ma10"] <= f["_ma20"] else 0)),
+        ("MA20_not_rising", max(0., (f["_prev20"] - f["_ma20"]) / f["_prev20"]) + (1e-8 if f["_ma20"] <= f["_prev20"] else 0)),
+        ("price_outside_MA20_band", max(0., -f["_gap"], f["_gap"] - .05)),
+        ("pullback_outside_band", max(0., .01 - f["_pullback"], f["_pullback"] - .08)),
+        ("volume_not_contracting", max(0., f["_ratio"] - .8) / 10),
+    ]
+    failures = [(name, d) for name, d in gaps if d > 0]
+    # At most two small misses; large deviations and persistent downtrends excluded.
+    distance = sum(d for _, d in failures)
+    if not failures or len(failures) > 2 or any(d > .025 for _, d in failures) or distance > .04:
+        return None
+    return _public(f, PRIMARY, 100 * (1 - distance / .04), signal="watch_only",
+                   unmet_conditions=[name for name, _ in failures], distance=round(distance, 8))
+
+def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True):
     if not 1 <= limit <= 20:
         raise ValueError("limit must be 1–20")
     codes = list(dict.fromkeys(symbol(t, market) for t in tickers))
@@ -88,7 +166,7 @@ def scan(market, tickers, limit=5, now=None, downloader=None):
         import yfinance as yf
         downloader = yf.download
     cutoff = completed_cutoff(market, now)
-    results, reasons = [], Counter()
+    results, reasons, features = [], Counter(), []
     for i in range(0, len(codes), 10):
         batch = codes[i:i+10]
         try:
@@ -109,7 +187,11 @@ def scan(market, tickers, limit=5, now=None, downloader=None):
                 else:
                     reasons["missing_ticker"] += 1
                     continue
-                row, reason = evaluate(frame, ticker, market, cutoff)
+                f, reason = _features(frame, ticker, market, cutoff)
+                row = None
+                if f is not None:
+                    features.append(f)
+                    row, reason = _strict(f)
                 reasons[reason] += 1
                 if row is not None:
                     results.append(row)
@@ -118,9 +200,36 @@ def scan(market, tickers, limit=5, now=None, downloader=None):
     results.sort(key=lambda r: (-r["score"], r["symbol"]))
     invalid = sum(reasons[k] for k in ("download_error", "missing_ticker", "missing_columns", "insufficient_or_invalid_bars", "stale_data", "invalid_data"))
     status = "data_unavailable" if invalid == len(codes) else "partial_data" if invalid else "complete"
-    return {"status": status, "market": market, "strategy": "shrink_pullback_pilot", "cutoff": str(cutoff),
-            "universe_size": len(codes), "passed": len(results), "limit": limit,
-            "diagnostics": dict(reasons), "candidates": results[:limit]}
+    primary_count = len(results)
+    chosen = results[:limit]
+    used = {r["symbol"] for r in chosen}
+    breadth = (sum(f["_gap"] > 0 for f in features) / len(features)) if features else None
+    alternatives = {}
+    selected = None
+    if adaptive and len(chosen) < limit and status != "data_unavailable":
+        for strategy in (BREAKOUT, RECOVERY):
+            rows = [_alternative(f, strategy) for f in features if f["symbol"] not in used]
+            alternatives[strategy] = sorted((r for r in rows if r is not None), key=lambda r: (-r["score"], r["symbol"]))
+        # Choose coverage first; use stock-pool breadth only as a tie-breaker.
+        preferred = BREAKOUT if breadth is not None and breadth >= .5 else RECOVERY
+        selected = max(alternatives, key=lambda k: (len(alternatives[k]), k == preferred))
+        if alternatives[selected]:
+            chosen.extend(alternatives[selected][:limit - len(chosen)])
+        else:
+            selected = None
+    used = {r["symbol"] for r in chosen}
+    watch = []
+    if adaptive and len(chosen) < limit:
+        watch = [_near(f) for f in features if f["symbol"] not in used]
+        watch = sorted((r for r in watch if r is not None), key=lambda r: (r["distance"], r["symbol"]))[:limit-len(chosen)]
+    return {"status": status, "market": market, "strategy": PRIMARY, "cutoff": str(cutoff),
+            "universe_size": len(codes), "passed": primary_count, "limit": limit,
+            "diagnostics": dict(reasons), "candidates": chosen, "adaptive": adaptive,
+            "qualified_count": len(chosen), "selected_fallback": selected,
+            "alternative_pass_counts": {k: len(v) for k, v in alternatives.items()},
+            "pool_breadth_above_ma20": round(breadth, 4) if breadth is not None else None,
+            "watchlist": watch, "valid_data_count": len(features),
+            "bar_date_counts": dict(Counter(f["bar_date"] for f in features))}
 
 
 def main():
@@ -129,8 +238,9 @@ def main():
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--tickers", help="Comma-separated codes; maximum 60")
     parser.add_argument("--output", default="reports/shortline_screening.json")
+    parser.add_argument("--strict-only", action="store_true", help="Disable adaptive fallback and near-miss watchlist")
     args = parser.parse_args()
-    report = scan(args.market, args.tickers.split(",") if args.tickers else POOLS[args.market], args.limit)
+    report = scan(args.market, args.tickers.split(",") if args.tickers else POOLS[args.market], args.limit, adaptive=not args.strict_only)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
