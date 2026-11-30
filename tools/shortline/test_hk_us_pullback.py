@@ -69,5 +69,43 @@ class PullbackTests(unittest.TestCase):
         self.assertEqual(r['diagnostics'], {'download_error': 1})
 
 
+    def test_adaptive_breakout(self):
+        h = bars()
+        h.iloc[-1, h.columns.get_loc('Close')] = 119.0
+        h.iloc[-1, h.columns.get_loc('Adj Close')] = 119.0
+        h.iloc[-1, h.columns.get_loc('Volume')] = 2_000_000
+        def download(batch, **kwargs): return pd.concat({t: h for t in batch}, axis=1)
+        r = scan('hk', ['5'], 5, NOW, download)
+        self.assertEqual(r['passed'], 0)
+        self.assertEqual(r['selected_fallback'], 'volume_breakout_pilot')
+        self.assertEqual(r['candidates'][0]['signal'], 'qualified')
+        self.assertEqual(r['qualified_count'], 1)
+        strict = scan('hk', ['5'], 5, NOW, download, adaptive=False)
+        self.assertEqual(strict['candidates'], [])
+
+    def test_near_miss_not_qualified(self):
+        h = bars()
+        h.iloc[-1, h.columns.get_loc('Volume')] = 900_000
+        def download(batch, **kwargs): return pd.concat({t: h for t in batch}, axis=1)
+        r = scan('hk', ['5'], 5, NOW, download)
+        self.assertEqual(r['candidates'], [])
+        self.assertEqual(r['watchlist'][0]['signal'], 'watch_only')
+        self.assertIn('volume_not_contracting', r['watchlist'][0]['unmet_conditions'])
+
+    def test_weak_trend_no_forced_candidates(self):
+        h = bars()
+        h['Adj Close'] = list(range(150,119,-1))
+        def download(batch, **kwargs): return pd.concat({t: h for t in batch}, axis=1)
+        r = scan('hk', ['5'], 5, NOW, download)
+        self.assertEqual(r['candidates'], [])
+        self.assertEqual(r['watchlist'], [])
+
+    def test_missing_data_no_fallback(self):
+        r = scan('hk', ['5'], 5, NOW, lambda *a, **k: pd.DataFrame())
+        self.assertEqual(r['status'], 'data_unavailable')
+        self.assertIsNone(r['selected_fallback'])
+        self.assertEqual(r['watchlist'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
