@@ -1,0 +1,39 @@
+{
+  "name": "DSA iPad WebUI",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    }
+  },
+  "forwardPorts": [
+    8000
+  ],
+  "portsAttributes": {
+    "8000": {
+      "label": "DSA WebUI",
+      "onAutoForward": "notify",
+      "visibility": "private"
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "remoteEnv": {
+    "ADMIN_AUTH_ENABLED": "true",
+    "WEBUI_HOST": "0.0.0.0",
+    "WEBUI_PORT": "8000",
+    "WEBUI_AUTO_BUILD": "false",
+    "MAX_WORKERS": "1",
+    "MARKET_REVIEW_REGION": "hk,us",
+    "REPORT_TYPE": "full",
+    "SCHEDULE_ENABLED": "false"
+  },
+  "postCreateCommand": "python -m venv .venv && .venv/bin/python -m pip install --no-cache-dir -r requirements.txt && (cd apps/dsa-web && npm ci && npm run build) && mkdir -p data logs reports",
+  "postStartCommand": "mkdir -p logs && if ! curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then nohup .venv/bin/python main.py --webui-only --host 0.0.0.0 --port 8000 >logs/webui.log 2>&1 </dev/null & fi",
+  "customizations": {
+    "codespaces": {
+      "openFiles": []
+    }
+  }
+}
