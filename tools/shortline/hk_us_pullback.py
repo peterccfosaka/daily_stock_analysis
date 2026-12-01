@@ -156,7 +156,11 @@ def _near(f):
     return _public(f, PRIMARY, 100 * (1 - distance / .04), signal="watch_only",
                    unmet_conditions=[name for name, _ in failures], distance=round(distance, 8))
 
-def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True):
+def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, strategy=None):
+    if strategy not in (None, PRIMARY, BREAKOUT, RECOVERY):
+        raise ValueError('Unknown strategy')
+    if strategy is not None:
+        adaptive = False
     if not 1 <= limit <= 20:
         raise ValueError("limit must be 1–20")
     codes = list(dict.fromkeys(symbol(t, market) for t in tickers))
@@ -201,7 +205,9 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True):
     invalid = sum(reasons[k] for k in ("download_error", "missing_ticker", "missing_columns", "insufficient_or_invalid_bars", "stale_data", "invalid_data"))
     status = "data_unavailable" if invalid == len(codes) else "partial_data" if invalid else "complete"
     primary_count = len(results)
-    chosen = results[:limit]
+    manual_rows = results if strategy in (None, PRIMARY) else [r for f in features if (r := _alternative(f, strategy)) is not None]
+    manual_rows.sort(key=lambda r: (-r['score'], r['symbol']))
+    chosen = manual_rows[:limit]
     used = {r["symbol"] for r in chosen}
     breadth = (sum(f["_gap"] > 0 for f in features) / len(features)) if features else None
     alternatives = {}
@@ -222,10 +228,10 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True):
     if adaptive and len(chosen) < limit:
         watch = [_near(f) for f in features if f["symbol"] not in used]
         watch = sorted((r for r in watch if r is not None), key=lambda r: (r["distance"], r["symbol"]))[:limit-len(chosen)]
-    return {"status": status, "market": market, "strategy": PRIMARY, "cutoff": str(cutoff),
+    return {"status": status, "market": market, "strategy": strategy or PRIMARY, "cutoff": str(cutoff),
             "universe_size": len(codes), "passed": primary_count, "limit": limit,
             "diagnostics": dict(reasons), "candidates": chosen, "adaptive": adaptive,
-            "qualified_count": len(chosen), "selected_fallback": selected,
+            "qualified_count": len(chosen), "manual_pass_count": len(manual_rows), "selected_fallback": selected,
             "alternative_pass_counts": {k: len(v) for k, v in alternatives.items()},
             "pool_breadth_above_ma20": round(breadth, 4) if breadth is not None else None,
             "watchlist": watch, "valid_data_count": len(features),
