@@ -1466,6 +1466,23 @@ class StockAnalysisPipeline:
                 for k, v in orig_today.items():
                     if k not in realtime_today and k not in realtime_owned_fields and v is not None:
                         realtime_today[k] = v
+                if market_code in ("hk", "us"):
+                    from src.research_quality_v21 import validate_ohlc
+                    # Only actual provider OHLC can validate; never use fallback
+                    # last-price or previous-close values as session extrema.
+                    checked, quality = validate_ohlc(
+                        getattr(realtime_quote, 'open_price', None),
+                        getattr(realtime_quote, 'high', None),
+                        getattr(realtime_quote, 'low', None), price,
+                    )
+                    enhanced['completed_daily_reference'] = dict(orig_today)
+                    realtime_today.update(checked)
+                    realtime_today['ohlc_quality'] = quality
+                    if quality != "valid":
+                        realtime_today['estimated_fields'] = [
+                            k for k in estimated_fields if realtime_today.get(k) is not None
+                        ]
+                        logger.warning("HK/US intraday OHLC rejected: %s", quality)
                 enhanced['today'] = realtime_today
                 enhanced['ma_status'] = self._compute_ma_status(
                     price, trend_result.ma5, trend_result.ma10, trend_result.ma20

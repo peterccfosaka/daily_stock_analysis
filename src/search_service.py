@@ -4756,6 +4756,12 @@ class SearchService:
             ]
         
         search_days = self._effective_news_window_days()
+        # HK/US research gate: no additional API calls, no undated news evidence.
+        from src.research_quality_v21 import admit_news, news_key
+        strict_issuer_gate = bool(stock_code) and (
+            stock_code.upper().startswith("HK") or is_foreign
+        ) and not is_index_etf
+        seen_v21 = set()
         target_per_dimension = 3
         provider_max_results = self._provider_request_size(target_per_dimension)
 
@@ -4855,6 +4861,23 @@ class SearchService:
                 filtered_response,
                 max_results=provider_max_results,
             )
+            if strict_issuer_gate:
+                accepted = []
+                for item in filtered_response.results:
+                    reason = admit_news(
+                        item, stock_code, stock_name, datetime.now().date(),
+                        search_days, self._normalize_news_publish_date,
+                    )
+                    if reason == "accepted":
+                        key = news_key(item)
+                        if key not in seen_v21:
+                            seen_v21.add(key)
+                            accepted.append(item)
+                        else:
+                            reason = "duplicate"
+                    if reason != "accepted":
+                        logger.info("[V21NewsGate] %s %s", dim['name'], reason)
+                filtered_response.results = accepted
             filtered_response = self._limit_search_response(
                 filtered_response,
                 max_results=target_per_dimension,
