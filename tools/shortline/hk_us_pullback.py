@@ -213,9 +213,9 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
     alternatives = {}
     selected = None
     if adaptive and len(chosen) < limit and status != "data_unavailable":
-        for strategy in (BREAKOUT, RECOVERY):
-            rows = [_alternative(f, strategy) for f in features if f["symbol"] not in used]
-            alternatives[strategy] = sorted((r for r in rows if r is not None), key=lambda r: (-r["score"], r["symbol"]))
+        for fallback in (BREAKOUT, RECOVERY):
+            rows = [_alternative(f, fallback) for f in features if f["symbol"] not in used]
+            alternatives[fallback] = sorted((r for r in rows if r is not None), key=lambda r: (-r["score"], r["symbol"]))
         # Choose coverage first; use stock-pool breadth only as a tie-breaker.
         preferred = BREAKOUT if breadth is not None and breadth >= .5 else RECOVERY
         selected = max(alternatives, key=lambda k: (len(alternatives[k]), k == preferred))
