@@ -381,3 +381,118 @@ def analyze_screening_run_top(
             status_code=500,
             detail={"error": "screening_analyze_failed", "message": str(exc)},
         ) from exc
+
+
+# HK/US pilot: isolated from the original A-share registry and database tables.
+from threading import Lock
+from pathlib import Path
+import json
+import sqlite3
+import time
+
+_pilot_lock = Lock()
+_pilot_task = None
+_pilot_analysis = None
+_ACTIVE = (QueueTaskStatus.PENDING, QueueTaskStatus.PROCESSING, QueueTaskStatus.CANCEL_REQUESTED)
+
+
+def _pilot_db(config):
+    path = Path(config.database_path).resolve().parent / "shortline_history.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, created REAL, market TEXT, mode TEXT, lim INTEGER, payload TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS usage (created REAL)")
+    return db
+
+
+class PilotRequest(BaseModel):
+    market: Literal["hk", "us"] = "hk"
+    mode: Literal["auto", "pullback", "breakout", "recovery"] = "auto"
+    limit: int = Field(5, ge=1, le=10)
+
+
+class PilotAnalysisRequest(BaseModel):
+    symbol: str = Field(max_length=20)
+    run_id: str = Field(max_length=64)
+
+
+@router.post("/pilot/run", status_code=202)
+def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep)):
+    _ensure_screening_enabled(config)
+    from tools.shortline.hk_us_pullback import POOLS, scan, PRIMARY, BREAKOUT, RECOVERY, completed_cutoff
+    from contextlib import closing
+    global _pilot_task
+    queue = get_task_queue()
+    with _pilot_lock:
+        with closing(_pilot_db(config)) as db:
+            row = db.execute("SELECT payload FROM runs WHERE market=? AND mode=? AND lim=? AND created>? ORDER BY created DESC LIMIT 1",
+                             (request.market, request.mode, request.limit, time.time()-900)).fetchone()
+            if row:
+                cached = json.loads(row[0])
+                if cached.get("status") == "complete" and cached.get("cutoff") == str(completed_cutoff(request.market)):
+                    return {"result": cached, "cached": True}
+        active = queue.get_task(_pilot_task) if _pilot_task else None
+        if active and active.status in _ACTIVE:
+            raise api_error(409, "pilot_busy", "A HK/US scan is already active.")
+        run_id = uuid.uuid4().hex
+        def run():
+            mode = {"auto": None, "pullback": PRIMARY, "breakout": BREAKOUT, "recovery": RECOVERY}[request.mode]
+            result = scan(request.market, POOLS[request.market], request.limit, strategy=mode)
+            result.update(run_id=run_id, mode=request.mode, created_at=time.time())
+            with closing(_pilot_db(config)) as db, db:
+                db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)", (run_id, result["created_at"], request.market, request.mode, request.limit, json.dumps(result, allow_nan=False)))
+                db.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY created DESC LIMIT 100)")
+            return result
+        task = queue.submit_background_task(run, stock_code="shortline_pilot", stock_name="HK/US screening", report_type="shortline_pilot", task_id=run_id)
+        _pilot_task = task.task_id
+        return {"task_id": task.task_id}
+
+
+@router.get("/pilot/tasks/{task_id}")
+def pilot_status(task_id: str, config: Config = Depends(get_config_dep)):
+    _ensure_screening_enabled(config)
+    task = get_task_queue().get_task(task_id)
+    if task is None or task.report_type != "shortline_pilot":
+        raise api_error(404, "pilot_not_found", "Task expired; check history.")
+    return {"status": task.status.value, "progress": task.progress, "result": task.result,
+            "error": "Scan failed; inspect server logs." if task.error else None}
+
+
+@router.get("/pilot/history")
+def pilot_history(config: Config = Depends(get_config_dep)):
+    _ensure_screening_enabled(config)
+    from contextlib import closing
+    with closing(_pilot_db(config)) as db:
+        return [json.loads(row[0]) for row in db.execute("SELECT payload FROM runs ORDER BY created DESC LIMIT 30")]
+
+
+@router.post("/pilot/analyze", status_code=202)
+def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_config_dep)):
+    _ensure_screening_enabled(config)
+    from contextlib import closing
+    global _pilot_analysis
+    queue = get_task_queue()
+    with _pilot_lock, closing(_pilot_db(config)) as db, db:
+        row = db.execute("SELECT payload FROM runs WHERE id=?", (request.run_id,)).fetchone()
+        if not row:
+            raise api_error(404, "pilot_not_found", "Run not found.")
+        report = json.loads(row[0])
+        if not any(x["symbol"] == request.symbol for x in report["candidates"]):
+            raise api_error(422, "pilot_not_qualified", "Only qualified candidates can use this analysis entry.")
+        active = queue.get_task(_pilot_analysis) if _pilot_analysis else None
+        if active and active.status in _ACTIVE:
+            raise api_error(409, "pilot_busy", "One analysis is already running.")
+        now = time.time()
+        db.execute("DELETE FROM usage WHERE created < ?", (now-86400,))
+        count, last = db.execute("SELECT COUNT(*), MAX(created) FROM usage").fetchone()
+        if count >= 3 or (last is not None and now-last < 60):
+            raise api_error(429, "pilot_budget", "Pilot limit: 3 submissions per rolling 24 hours and 60 seconds apart.")
+        code = request.symbol
+        if report["market"] == "hk":
+            code = "hk" + code.removesuffix(".HK").zfill(5)
+        accepted, duplicates = queue.submit_tasks_batch([code], report_type="detailed", notify=False, force_refresh=False)
+        if not accepted:
+            raise api_error(409, "pilot_duplicate", "Stock analysis already queued.")
+        _pilot_analysis = accepted[0].task_id
+        db.execute("INSERT INTO usage VALUES (?)", (now,))
+        return {"task_id": _pilot_analysis, "stock_code": code}
