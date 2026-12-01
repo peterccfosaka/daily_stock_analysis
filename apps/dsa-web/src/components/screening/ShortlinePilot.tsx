@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import apiClient from '../../api';
+import { toApiErrorMessage } from '../../api/error';
 type Row = {symbol:string; strategy:string; score:number; raw_close:number; bar_date:string; adjusted_ma5:number; adjusted_ma10:number; adjusted_ma20:number; volume_ratio_prior20:number; daily_volatility_pct:number; unmet_conditions?:string[]; signal:string};
 type Report = {run_id:string; market:string; mode:string; status:string; cutoff:string; created_at:number; valid_data_count:number; universe_size:number; selected_fallback:string|null; candidates:Row[]; watchlist:Row[]};
 const base='/api/v1/screening/pilot';
@@ -8,8 +9,8 @@ export default function ShortlinePilot(){
  const [market,setMarket]=useState('hk'),[mode,setMode]=useState('auto'),[limit,setLimit]=useState(5);
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const refresh=async()=>{try{setHistory((await apiClient.get<Report[]>(base+'/history')).data)}catch{setError('Unable to load HK/US history.')}};
- useEffect(()=>{void refresh()},[]);
+ const refresh=useCallback(async()=>{try{setHistory((await apiClient.get<Report[]>(base+'/history')).data)}catch{setError('Unable to load HK/US history.')}},[]);
+ useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
    if(!task)return;
    let disposed=false;let timer:ReturnType<typeof setTimeout>;
@@ -21,13 +22,13 @@ export default function ShortlinePilot(){
      else timer=setTimeout(poll,3000);
    }catch{if(!disposed){setError('Task status unavailable. Check history later.');setTask('')}}};
    void poll();return()=>{disposed=true;clearTimeout(timer)};
- },[task]);
+ },[task,refresh]);
  const run=async()=>{setBusy(true);setError('');setNotice('');try{
    const {data}=await apiClient.post(base+'/run',{market,mode,limit});
    if(data.result){setReport(data.result);setNotice('Cached result');void refresh()}else setTask(data.task_id);
- }catch(e){setError(e instanceof Error?e.message:'Scan request failed')}finally{setBusy(false)}};
+ }catch(e){setError(toApiErrorMessage(e, 'Scan request failed'))}finally{setBusy(false)}};
  const analyze=async(row:Row)=>{if(!report||!window.confirm('Submit one detailed analysis using your configured AI and search providers? No Telegram notification.'))return;
- setBusy(true);setError('');try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});setNotice('Analysis queued: '+data.stock_code+' — view the main analysis task list.')}catch(e){setError(e instanceof Error?e.message:'Analysis request failed')}finally{setBusy(false)}};
+ setBusy(true);setError('');try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});setNotice('Analysis queued: '+data.stock_code+' — view the main analysis task list.')}catch(e){setError(toApiErrorMessage(e, 'Analysis request failed'))}finally{setBusy(false)}};
  const csv=()=>{if(!report)return;
  const keys=['symbol','strategy','signal','score','raw_close','bar_date','adjusted_ma5','adjusted_ma10','adjusted_ma20','volume_ratio_prior20','daily_volatility_pct','unmet_conditions'] as const;
  const escape=(v:unknown)=>'"'+String(v??'').replace(/"/g,'""')+'"';
