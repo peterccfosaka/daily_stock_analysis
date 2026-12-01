@@ -12,7 +12,7 @@ import pandas as pd
 
 # Illustrative, manually curated liquid-stock pools, NOT index membership lists.
 POOLS = {
-    "hk": "0005 0016 0027 0066 0175 0288 0388 0669 0700 0762 0883 0939 0941 1024 1211 1299 1810 2015 2318 2382 3690 3988 6690 9618 9888 9988 9999 0316 1919 0001 0002 0003 0011 0012 0017 0069 0083 0101 0135 0144 0151 0168 0241 0267 0322 0386 0688 0857 0960 0968 0981 1038 1093 1109 1177 1398 1928 2020 2269 2628".split(),
+    "hk": "0005 0016 0027 0066 0175 0288 0388 0669 0700 0762 0883 0939 0941 1024 1211 1299 1810 2015 2318 2382 3690 3988 6690 9618 9888 9988 9999 0316 1919 0001 0002 0003 2388 0012 0017 0069 0083 0101 0135 0144 0151 0168 0241 0267 0322 0386 0688 0857 0960 0968 0981 1038 1093 1109 1177 1398 1928 2020 2269 2628".split(),
     "us": "AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO JPM COST WMT NFLX QCOM MU ORCL CRM V MA UNH XOM CVX COP SLB EOG BAC WFC GS MS C BRK-B PEP KO PG MCD SBUX NKE HD LOW TGT DIS CMCSA TMUS VZ T IBM NOW ADBE INTU AMAT LRCX KLAC TXN INTC ARM MRK JNJ ABBV LLY PFE".split(),
 }
 TZ = {"hk": "Asia/Hong_Kong", "us": "America/New_York"}
@@ -38,6 +38,78 @@ def completed_cutoff(market, now=None):
     return now.date() if now.time() >= time(16, 15) else now.date() - timedelta(days=1)
 
 
+def _wilder(values, n=14):
+    """Seed with the first n observations, then apply Wilder smoothing."""
+    values = list(values)
+    if len(values) < n:
+        return None
+    avg = sum(values[:n]) / n
+    for value in values[n:]:
+        avg = (avg * (n - 1) + value) / n
+    return float(avg)
+
+
+def risk_indicators(frame, h):
+    """Indicators on completed adjusted bars; price levels in latest raw units.
+    No target is invented when recent resistance is below the reference close.
+    """
+    c = h["Adj Close"]
+    delta = c.diff().dropna()
+    gain = _wilder(delta.clip(lower=0))
+    loss = _wilder(-delta.clip(upper=0))
+    rsi = None if gain is None or loss is None else (
+        50.0 if gain == loss == 0 else 100.0 if loss == 0 else 100 - 100 / (1 + gain / loss))
+    macd = c.ewm(span=12, adjust=False, min_periods=12).mean() - c.ewm(span=26, adjust=False, min_periods=26).mean()
+    signal = macd.ewm(span=9, adjust=False, min_periods=9).mean()
+
+    def number(x, digits=4):
+        return round(float(x), digits) if x is not None and math.isfinite(x) else None
+
+    scale = float(h["Close"].iloc[-1] / c.iloc[-1])
+    out = {"rsi14": number(rsi, 2), "macd_adjusted": number(macd.iloc[-1]),
+           "macd_signal_adjusted": number(signal.iloc[-1]),
+           "macd_histogram_adjusted": number((macd - signal).iloc[-1]),
+           "atr14_raw": None, "atr_pct": None, "risk_reference_close": number(h["Close"].iloc[-1]),
+           "illustrative_stop": None, "prior20_resistance": None, "reward_risk_ratio": None,
+           "risk_status": "missing_or_invalid_ohlc"}
+    if not {"High", "Low"}.issubset(frame.columns):
+        return out
+    q = frame.sort_index()
+    q = q.loc[~q.index.duplicated(keep="last")].reindex(h.index)
+    high, low = (pd.to_numeric(q[k], errors="coerce") for k in ("High", "Low"))
+    raw = h["Close"]
+    valid = high.map(math.isfinite) & low.map(math.isfinite) & (low > 0) & (high >= raw) & (low <= raw)
+    if "Open" in q.columns:
+        op = pd.to_numeric(q["Open"], errors="coerce")
+        valid &= op.map(math.isfinite) & (op >= low) & (op <= high)
+    if not valid.all():
+        return out
+    factor = c / raw
+    ah, al = high * factor, low * factor
+    prev = c.shift(1)
+    tr = pd.concat([ah - al, (ah - prev).abs(), (al - prev).abs()], axis=1).max(axis=1).iloc[1:]
+    atr = _wilder(tr)
+    if atr is None or not math.isfinite(atr) or atr <= 0:
+        out["risk_status"] = "atr_unavailable"
+        return out
+    atr *= scale
+    entry = float(raw.iloc[-1])
+    stop = entry - 2 * atr
+    resistance = float(ah.iloc[-21:-1].max() * scale)
+    out.update(atr14_raw=number(atr), atr_pct=number(100 * atr / entry, 2),
+               prior20_resistance=number(resistance))
+    if stop <= 0 or round(stop, 4) >= round(entry, 4):
+        out["risk_status"] = "stop_unavailable"
+        return out
+    out["illustrative_stop"] = number(stop)
+    if resistance <= entry:
+        out["risk_status"] = "no_overhead_resistance"
+        return out
+    out["reward_risk_ratio"] = number((resistance - entry) / (entry - stop), 2)
+    out["risk_status"] = "illustrative_only"
+    return out
+
+
 def _features(frame, ticker, market, cutoff):
     required = ["Close", "Adj Close", "Volume"]
     if not set(required).issubset(frame.columns):
@@ -59,7 +131,7 @@ def _features(frame, ticker, market, cutoff):
     pullback = 1 - close / float(c.iloc[-6:-1].max())
     liquidity = float((h["Close"] * v).iloc[-21:-1].median())
     vol = float(c.pct_change().tail(20).std())
-    return {"symbol": ticker, "market": market, "bar_date": str(pd.Timestamp(h.index[-1]).date()),
+    return {**risk_indicators(frame, h), "symbol": ticker, "market": market, "bar_date": str(pd.Timestamp(h.index[-1]).date()),
             "raw_close": round(float(h["Close"].iloc[-1]), 4), "adjusted_ma5": round(ma5, 4),
             "adjusted_ma10": round(ma10, 4), "adjusted_ma20": round(ma20, 4),
             "volume_ratio_prior20": round(ratio, 4), "pullback_pct": round(100 * pullback, 3),
@@ -198,6 +270,7 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
         downloader = yf.download
     cutoff = completed_cutoff(market, now)
     results, reasons, features = [], Counter(), []
+    data_failures = {}
     for i in range(0, len(codes), 10):
         batch = codes[i:i+10]
         try:
@@ -205,29 +278,35 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
                               group_by="ticker", threads=False, progress=False, timeout=15)
         except Exception:
             reasons["download_error"] += len(batch)
+            data_failures.update({ticker: "download_error" for ticker in batch})
             continue
         for ticker in batch:
             try:
                 if isinstance(data.columns, pd.MultiIndex):
                     if ticker not in data.columns.get_level_values(0):
                         reasons["missing_ticker"] += 1
+                        data_failures[ticker] = "missing_ticker"
                         continue
                     frame = data[ticker]
                 elif len(batch) == 1:
                     frame = data
                 else:
                     reasons["missing_ticker"] += 1
+                    data_failures[ticker] = "missing_ticker"
                     continue
                 f, reason = _features(frame, ticker, market, cutoff)
                 row = None
                 if f is not None:
                     features.append(f)
                     row, reason = _strict(f)
+                else:
+                    data_failures[ticker] = reason
                 reasons[reason] += 1
                 if row is not None:
                     results.append(row)
             except (ValueError, TypeError, KeyError, OverflowError):
                 reasons["invalid_data"] += 1
+                data_failures[ticker] = "invalid_data"
     results.sort(key=lambda r: (-r["score"], r["symbol"]))
     invalid = sum(reasons[k] for k in ("download_error", "missing_ticker", "missing_columns", "insufficient_or_invalid_bars", "stale_data", "invalid_data"))
     status = "data_unavailable" if invalid == len(codes) else "partial_data" if invalid else "complete"
@@ -260,7 +339,7 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
         watch = sorted((r for r in watch if r is not None), key=lambda r: (r["distance"], r["symbol"]))[:limit-len(chosen)]
     return {"status": status, "market": market, "strategy": strategy or PRIMARY, "cutoff": str(cutoff),
             "universe_size": len(codes), "passed": primary_count, "limit": limit,
-            "diagnostics": dict(reasons), "candidates": chosen, "adaptive": adaptive,
+            "diagnostics": dict(reasons), "data_failures": data_failures, "candidates": chosen, "adaptive": adaptive,
             "qualified_count": len(chosen), "manual_pass_count": len(manual_rows),
             "selected_fallback": selected_fallbacks[0] if selected_fallbacks else None,
             "selected_fallbacks": selected_fallbacks, "pool_regime": regime,

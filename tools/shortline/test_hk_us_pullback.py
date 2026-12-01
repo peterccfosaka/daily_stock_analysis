@@ -3,7 +3,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
 from hk_us_pullback import (evaluate, scan, symbol, completed_cutoff, POOLS,
-                            pool_regime, fallback_order, BREAKOUT, RECOVERY)
+                            pool_regime, fallback_order, BREAKOUT, RECOVERY, risk_indicators)
 
 CUTOFF = date(2026, 11, 30)
 NOW = datetime(2026, 11, 30, 17, tzinfo=ZoneInfo('Asia/Hong_Kong'))
@@ -62,6 +62,56 @@ class PullbackTests(unittest.TestCase):
         self.assertEqual([r["symbol"] for r in result["candidates"]],
                          ["0001.HK", "0002.HK", "0003.HK", "0004.HK"])
         self.assertEqual(result["qualified_count"], 4)
+
+    def test_risk_indicators_known_atr_and_rsi(self):
+        h = bars()
+        h["Close"] = h["Adj Close"] = list(range(100, 131))
+        h["High"], h["Low"] = h["Close"] + 2, h["Close"] - 2
+        r = risk_indicators(h, h)
+        self.assertEqual(r["rsi14"], 100)
+        self.assertEqual(r["atr14_raw"], 4)
+        self.assertEqual(r["illustrative_stop"], 122)
+        self.assertEqual(r["prior20_resistance"], 131)
+        self.assertEqual(r["reward_risk_ratio"], .12)
+        self.assertIsNone(r["macd_signal_adjusted"])
+
+    def test_risk_indicators_macd_and_flat_rsi(self):
+        h = bars().reindex(pd.bdate_range(end=CUTOFF, periods=40))
+        h["Close"] = h["Adj Close"] = 100.
+        h["High"], h["Low"] = 102., 98.
+        r = risk_indicators(h, h)
+        self.assertEqual(r["rsi14"], 50)
+        self.assertEqual(r["macd_histogram_adjusted"], 0)
+        self.assertEqual(r["atr14_raw"], 4)
+
+    def test_risk_indicators_invalid_ohlc(self):
+        h = bars()
+        h["High"], h["Low"] = h["Close"] - 1, h["Close"] + 1
+        r = risk_indicators(h, h)
+        self.assertIsNone(r["atr14_raw"])
+        self.assertIsNone(r["illustrative_stop"])
+        self.assertEqual(r["risk_status"], "missing_or_invalid_ohlc")
+
+    def test_risk_no_overhead_resistance(self):
+        h = bars()
+        h["Close"] = h["Adj Close"] = list(range(100, 131))
+        h["High"] = h["Low"] = h["Close"]
+        r = risk_indicators(h, h)
+        self.assertIsNone(r["reward_risk_ratio"])
+        self.assertEqual(r["risk_status"], "no_overhead_resistance")
+
+    def test_risk_adjusted_scale(self):
+        h = bars()
+        h["Adj Close"] = list(range(100, 131))
+        h["Close"] = 2 * h["Adj Close"]
+        h["High"], h["Low"] = h["Close"] + 4, h["Close"] - 4
+        r = risk_indicators(h, h)
+        self.assertEqual(r["atr14_raw"], 8)
+        self.assertEqual(r["illustrative_stop"], 244)
+
+    def test_data_failure_symbol(self):
+        r = scan("hk", ["5"], 5, NOW, lambda *a, **k: pd.DataFrame())
+        self.assertEqual(r["data_failures"], {"0005.HK": "missing_columns"})
 
     def test_codes(self):
         self.assertEqual(symbol('hk01810', 'hk'), '1810.HK')
