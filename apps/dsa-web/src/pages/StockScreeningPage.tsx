@@ -1,3 +1,4 @@
+import ShortlinePilot from '../components/screening/ShortlinePilot';
 import type React from 'react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1687,6 +1688,8 @@ const StockScreeningPage: React.FC = () => {
       ) : null}
 
       {error ? <InlineAlert variant="danger" title={copy.requestFailed} message={error} /> : null}
+
+      {statusState === 'ready' && enabled ? <ShortlinePilot /> : null}
 
       <section className="rounded-2xl border border-border/80 bg-card/95 p-4 shadow-soft-card">
         <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
