@@ -2,6 +2,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
+  server: { fs: { strict: true, allow: [".", "../../strategies"] } },
   plugins: [react()],
   test: {
     environment: 'jsdom',
