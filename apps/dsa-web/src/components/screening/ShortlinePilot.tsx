@@ -46,6 +46,6 @@ export default function ShortlinePilot(){
  {error&&<p role="alert" className="text-red-500">{error}</p>}{notice&&<p role="status">{notice}</p>}
  {report&&<><p>{report.market.toUpperCase()} · {report.cutoff} · {report.status} · Data {report.valid_data_count}/{report.universe_size} · Fallback {names[report.selected_fallback||'']||'None'}</p><button onClick={csv} className="rounded border border-border p-2">Export CSV</button><h3 className="font-bold">Qualified candidates</h3>{table(report.candidates,true)}<h3 className="font-bold">Watch only — not qualified</h3>{table(report.watchlist,false)}</>}
  <div><h3 className="font-bold">History</h3><button onClick={()=>void refresh()} className="underline">Refresh</button><div className="space-y-2">{history.map(r=><button key={r.run_id} onClick={()=>setReport(r)} className="block w-full rounded border border-border p-2 text-left">{new Date(r.created_at*1000).toLocaleString()} · {r.market.toUpperCase()} · {r.mode} · {r.candidates.length} candidates · {r.status}</button>)}</div></div>
- <p className="text-xs">AI analysis: at most 3 submissions per rolling 24 hours from this entry, 60 seconds apart, one active task. Other app workflows share provider quotas independently.</p>
+ <p className="text-xs">AI analysis: at most 3 reserved submissions per rolling 24 hours from this entry, 60 seconds apart. Failed dispatches may consume a slot. One active task per server process. Other workflows and provider limits are separate.</p>
  </section>;
 }

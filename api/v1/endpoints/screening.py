@@ -482,10 +482,10 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         active = queue.get_task(_pilot_analysis) if _pilot_analysis else None
         if active and active.status in _ACTIVE:
             raise api_error(409, "pilot_busy", "One analysis is already running.")
-        now = time.time()
-        db.execute("DELETE FROM usage WHERE created < ?", (now-86400,))
-        count, last = db.execute("SELECT COUNT(*), MAX(created) FROM usage").fetchone()
-        if count >= 3 or (last is not None and now-last < 60):
+        from src.shortline_budget_v21 import reserve_submission
+        # Persist the slot before dispatch, including if dispatch later fails.
+        # This bounds requests from this entry across process restarts.
+        if not reserve_submission(db, time.time()):
             raise api_error(429, "pilot_budget", "Pilot limit: 3 submissions per rolling 24 hours and 60 seconds apart.")
         code = request.symbol
         if report["market"] == "hk":
@@ -494,5 +494,4 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         if not accepted:
             raise api_error(409, "pilot_duplicate", "Stock analysis already queued.")
         _pilot_analysis = accepted[0].task_id
-        db.execute("INSERT INTO usage VALUES (?)", (now,))
         return {"task_id": _pilot_analysis, "stock_code": code}
