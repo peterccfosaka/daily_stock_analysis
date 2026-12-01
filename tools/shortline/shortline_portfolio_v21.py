@@ -1,0 +1,212 @@
+"""Daily marked-to-market research simulation. No AI, broker, or live orders."""
+import argparse
+import json
+import math
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from statistics import mean, stdev
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from shortline_benchmark_sources import INDEXES, resolve, valid
+from shortline_signal_study import normalize, adjusted_price, MODES
+from hk_us_pullback import POOLS, TZ, scan, symbol, completed_cutoff
+
+
+def metrics(initial, navs, pnls):
+    prev, peak, dd, returns = initial, initial, 0., []
+    for nav in navs:
+        returns.append(nav/prev-1)
+        prev, peak = nav, max(peak, nav)
+        dd = min(dd, nav/peak-1)
+    avg = mean(returns) if returns else 0.
+    sd = stdev(returns) if len(returns) > 1 else 0.
+    downside = math.sqrt(mean(min(0., r)**2 for r in returns)) if returns else 0.
+    losses = -sum(p for p in pnls if p < 0)
+    return {"terminal_return": prev/initial-1, "max_drawdown": -dd,
+            "sharpe": avg/sd*math.sqrt(252) if sd else None,
+            "sortino": avg/downside*math.sqrt(252) if downside else None,
+            "profit_factor": sum(p for p in pnls if p > 0)/losses if losses else None,
+            "win_rate": mean(p > 0 for p in pnls) if pnls else None,
+            "trades": len(pnls), "daily_observations": len(returns)}
+
+
+def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
+             max_positions=5, hold=5, fee_bps=15., slippage_bps=5.):
+    days = list(sessions)
+    if days != sorted(set(days)) or not days or not all(math.isfinite(x) for x in
+        (capital, fraction, fee_bps, slippage_bps)) or not (capital > 0 and 0 < fraction <= 1
+        and 1 <= max_positions <= 20 and 1 <= hold <= 20
+        and 0 <= fee_bps <= 1000 and 0 <= slippage_bps <= 1000):
+        raise ValueError("invalid calendar or parameters")
+    fee, slip = fee_bps/10000, slippage_bps/10000
+    cash, active, pending, ledger, trades, skips = capital, {}, [], [], [], {}
+    realized = costs = 0.
+    def skip(reason):
+        skips[reason] = skips.get(reason, 0)+1
+    def get(ticker, day, field):
+        return adjusted_price(frames[ticker], day, field)
+    for i, day in enumerate(days):
+        # Allocate from previous close NAV; never use today's close to size an open.
+        prior_nav = ledger[-1]["nav"] if ledger else capital
+        for row in pending:
+            ticker = row["symbol"]
+            if ticker in active:
+                skip("duplicate_open_symbol")
+                continue
+            if len(active) >= max_positions:
+                skip("position_limit")
+                continue
+            op = get(ticker, day, "Open")
+            if op is None:
+                skip("missing_entry")
+                continue
+            amount = min(prior_nav*fraction, cash)
+            if amount <= 0:
+                skip("insufficient_cash")
+                continue
+            fill = op*(1+slip)
+            units = amount/(fill*(1+fee))
+            costs += units*(fill-op+fill*fee)
+            cash -= amount
+            active[ticker] = {"units": units, "cost": amount, "entry_date": str(day),
+                              "strategy": row["strategy"], "exit_i": i+hold-1}
+        holdings = []
+        for ticker, pos in list(active.items()):
+            mark = get(ticker, day, "Close")
+            if mark is None:
+                # Do not hide missing held prices or select trades by future availability.
+                raise ValueError(f"missing held close {ticker} {day}; backtest invalid")
+            units = pos["units"]
+            if i == pos["exit_i"]:
+                fill = mark*(1-slip)
+                proceeds = units*fill*(1-fee)
+                costs += units*(mark-fill+fill*fee)
+                pnl = proceeds-pos["cost"]
+                cash += proceeds
+                realized += pnl
+                trades.append({"symbol": ticker, "strategy": pos["strategy"],
+                    "entry_date": pos["entry_date"], "exit_date": str(day),
+                    "allocated": pos["cost"], "realized_pnl": pnl})
+                del active[ticker]
+            else:
+                holdings.append({"symbol": ticker, "market_value": units*mark,
+                    "cost_basis": pos["cost"], "adjusted_close": mark,
+                    "unrealized_pnl": units*mark-pos["cost"]})
+        mv = sum(p["market_value"] for p in holdings)
+        nav = cash+mv
+        if not math.isfinite(nav) or nav <= 0:
+            raise ValueError("invalid NAV")
+        ledger.append({"date": str(day), "cash": cash, "market_value": mv, "nav": nav,
+                       "daily_pnl": nav-prior_nav, "realized_pnl": realized,
+                       "unrealized_pnl": sum(p["unrealized_pnl"] for p in holdings),
+                       "holdings": holdings})
+        # Signal at close, enter next session. Last eligible signal must allow full hold.
+        pending = signal_fn(day) if i+hold < len(days) else []
+    if active:
+        raise AssertionError("unclosed positions")
+    peak = capital
+    for row in ledger:
+        peak = max(peak, row["nav"])
+        row["drawdown"] = row["nav"]/peak-1
+    return {"metrics": metrics(capital, [r["nav"] for r in ledger],
+                                [r["realized_pnl"] for r in trades]),
+            "daily": ledger, "trades": trades, "skipped": skips, "modeled_costs": costs}
+
+
+def calendar(market, start, end):
+    import exchange_calendars as xc
+    cal = xc.get_calendar({"hk": "XHKG", "us": "XNYS"}[market])
+    return [d.date() for d in cal.sessions_in_range(str(start), str(end))]
+
+
+def study(market, frames, sessions, mode="auto", limit=5, csv_dir=None,
+          scanner=scan, resolver=resolve, **settings):
+    frames = {symbol(k, market): normalize(v) for k,v in frames.items()}
+    if not 1 <= len(frames) <= 60 or mode not in MODES or not 1 <= limit <= 20:
+        raise ValueError("invalid universe or strategy")
+    coverage = []
+    def signals(day):
+        past = {k: f.loc[f.index <= day].tail(90) if day in f.index else pd.DataFrame()
+                for k,f in frames.items()}
+        def download(batch, **kwargs):
+            return pd.concat({k: past[k] for k in batch}, axis=1)
+        now = datetime.combine(day, time(17), tzinfo=ZoneInfo(TZ[market]))
+        result = scanner(market, list(frames), limit, now, download,
+                         adaptive=mode=="auto", strategy=MODES[mode])
+        ratio = result["valid_data_count"]/len(frames)
+        coverage.append({"date": str(day), "coverage": ratio})
+        if ratio < .8:
+            return []
+        return [r for r in result["candidates"] if r["bar_date"] == str(day)
+                and r.get("signal") == "qualified"]
+    result = simulate(sessions, frames, signals, **settings)
+    initial = settings.get("capital", 100000.)
+    benchmarks = {}
+    for index in INDEXES[market]:
+        f, meta = resolver(market, index, sessions, csv_dir)
+        if f is not None:
+            base = float(f.loc[sessions[0], "Close"])
+            series = [initial*float(f.loc[d, "Close"])/base for d in sessions]
+            meta["daily"] = [{"date": str(d), "nav": v} for d,v in zip(sessions, series)]
+            meta["metrics"] = metrics(initial, series, [])
+            meta["excess_terminal_return"] = result["metrics"]["terminal_return"]-meta["metrics"]["terminal_return"]
+        benchmarks[index] = meta
+    return {"kind": "daily_portfolio_research_v21", "market": market, "mode": mode,
+            "settings": settings, "limit": limit, "coverage": coverage,
+            "benchmarks": benchmarks, **result,
+            "limitations": ["current curated universe; survivorship bias",
+                "adjusted fractional units, not actual shares or board lots; dividends/splits implicit",
+                "fixed holding period; no stop execution in this version",
+                "fees and slippage are illustrative per side, no market impact or cash interest",
+                "Sharpe/Sortino use zero risk-free rate and 252 sessions; no-loss profit factor is null",
+                "benchmark is gross unadjusted price return; ETF proxy is not its index",
+                "historical research, not independent holdout or profitability evidence"]}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--market", choices=POOLS, required=True)
+    p.add_argument("--mode", choices=MODES, default="auto")
+    p.add_argument("--start", type=date.fromisoformat, required=True)
+    p.add_argument("--end", type=date.fromisoformat, required=True)
+    p.add_argument("--hold", type=int, default=5)
+    p.add_argument("--capital", type=float, default=100000.)
+    p.add_argument("--fraction", type=float, default=.1)
+    p.add_argument("--max-positions", type=int, default=5)
+    p.add_argument("--fee-bps", type=float, default=15.)
+    p.add_argument("--slippage-bps", type=float, default=5.)
+    p.add_argument("--benchmark-csv-dir")
+    p.add_argument("--output", required=True)
+    a = p.parse_args()
+    if not 0 <= (a.end-a.start).days <= 366 or a.end > completed_cutoff(a.market):
+        p.error("use a completed interval no longer than 366 days")
+    import yfinance as yf
+    frames = {}
+    codes = [symbol(t, a.market) for t in POOLS[a.market]]
+    for i in range(0, len(codes), 10):
+        batch = codes[i:i+10]
+        try:
+            data = yf.download(batch, start=str(a.start-timedelta(days=180)),
+                end=str(a.end+timedelta(days=1)), interval="1d", auto_adjust=False,
+                group_by="ticker", threads=False, progress=False, timeout=15)
+        except Exception:
+            data = pd.DataFrame()
+        for ticker in batch:
+            frames[ticker] = data[ticker] if isinstance(data.columns, pd.MultiIndex) and ticker in data.columns.get_level_values(0) else pd.DataFrame()
+    out = study(a.market, frames, calendar(a.market, a.start, a.end), a.mode,
+                csv_dir=a.benchmark_csv_dir, capital=a.capital, fraction=a.fraction,
+                max_positions=a.max_positions, hold=a.hold, fee_bps=a.fee_bps,
+                slippage_bps=a.slippage_bps)
+    path = Path(a.output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out, indent=2, allow_nan=False)+"\n", encoding="utf-8")
+    pd.DataFrame([{k:v for k,v in r.items() if k!="holdings"} for r in out["daily"]]).to_csv(path.with_suffix(".csv"), index=False)
+    print(json.dumps({"metrics": out["metrics"], "skipped": out["skipped"],
+        "modeled_costs": out["modeled_costs"],
+        "benchmarks": {k:{x:y for x,y in v.items() if x!="daily"} for k,v in out["benchmarks"].items()},
+        "coverage_days_below_80pct": sum(r["coverage"]<.8 for r in out["coverage"])}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

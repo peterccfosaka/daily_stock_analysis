@@ -1,0 +1,88 @@
+import unittest
+from datetime import date, timedelta
+
+import pandas as pd
+from shortline_benchmark_sources import resolve
+from shortline_portfolio_v21 import simulate, metrics
+
+D = [date(2026, 6, 1)+timedelta(days=i) for i in range(5)]
+
+
+def frame(values):
+    return pd.DataFrame({"Open": values, "Close": values, "Adj Close": values,
+                         "Volume": [100]*len(values)}, index=D[:len(values)])
+
+
+def signal(day):
+    return [{"symbol": "A", "strategy": "test"}] if day == D[0] else []
+
+
+class PortfolioTests(unittest.TestCase):
+    def test_nav_and_drawdown(self):
+        r = simulate(D, {"A": frame([100,100,80,120,120])}, signal,
+                     capital=1000, fraction=1, hold=3, fee_bps=0, slippage_bps=0)
+        self.assertEqual([x["nav"] for x in r["daily"]], [1000,1000,800,1200,1200])
+        self.assertAlmostEqual(r["metrics"]["max_drawdown"], .2)
+        self.assertAlmostEqual(r["metrics"]["terminal_return"], .2)
+        self.assertEqual(r["daily"][2]["market_value"], 800)
+        self.assertAlmostEqual(r["daily"][2]["unrealized_pnl"], -200)
+
+    def test_costs(self):
+        r = simulate(D, {"A": frame([100]*5)}, signal, capital=1000, fraction=1,
+                     hold=1, fee_bps=10, slippage_bps=10)
+        self.assertAlmostEqual(r["daily"][-1]["nav"], 1000*(.999/1.001)**2)
+        self.assertAlmostEqual(r["modeled_costs"], 1000-r["daily"][-1]["nav"])
+        self.assertEqual(r["metrics"]["profit_factor"], 0)
+
+    def test_missing_held_price_fails(self):
+        with self.assertRaisesRegex(ValueError, "missing held close"):
+            simulate(D, {"A": frame([100,100])}, signal, hold=3)
+
+    def test_no_trade_metrics(self):
+        r = simulate(D, {}, lambda day: [])
+        self.assertEqual(r["metrics"]["max_drawdown"], 0)
+        self.assertIsNone(r["metrics"]["sharpe"])
+        self.assertIsNone(r["metrics"]["sortino"])
+        self.assertIsNone(r["metrics"]["profit_factor"])
+
+    def test_position_limit_and_no_same_day_cash_reuse(self):
+        def signals(day):
+            return [{"symbol": k, "strategy": "x"} for k in ("A","B")]
+        r = simulate(D, {k:frame([100]*5) for k in ("A","B")}, signals,
+                     max_positions=1, hold=2, fee_bps=0, slippage_bps=0)
+        self.assertEqual(r["metrics"]["trades"], 2)
+        self.assertEqual(r["skipped"]["position_limit"], 3)
+        self.assertEqual(r["skipped"]["duplicate_open_symbol"], 1)
+
+    def test_risk_ratios(self):
+        r = metrics(100, [110,99,108.9], [10,-11,9.9])
+        self.assertAlmostEqual(r["max_drawdown"], .1)
+        self.assertAlmostEqual(r["profit_factor"], 19.9/11)
+        self.assertGreater(r["sharpe"], 0)
+        self.assertGreater(r["sortino"], 0)
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_exact_secondary_provider(self):
+        f, m = resolve("hk","^HSTECH",D, fetch=lambda *a: frame([1]*4),
+                       hk_fetch=lambda *a: frame([2]*5))
+        self.assertEqual(m["status"], "exact")
+        self.assertEqual(m["provider"], "akshare_eastmoney")
+        self.assertEqual(len(f), 5)
+
+    def test_proxy_is_not_index(self):
+        def fetch(ticker,*args):
+            return frame([1]*5) if ticker=="3067.HK" else frame([1]*4)
+        f, m = resolve("hk","^HSTECH",D,fetch=fetch,hk_fetch=lambda *a: frame([1]*4))
+        self.assertEqual(m["status"], "proxy")
+        self.assertEqual(m["symbol"], "3067.HK")
+        self.assertEqual(len(m["attempts"]), 2)
+
+    def test_missing_not_filled(self):
+        f, m = resolve("us","^GSPC",D,fetch=lambda *a: frame([1]*4))
+        self.assertIsNone(f)
+        self.assertEqual(m["status"], "unavailable")
+
+
+if __name__ == "__main__":
+    unittest.main()
