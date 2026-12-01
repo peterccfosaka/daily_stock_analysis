@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 import pandas as pd
 from shortline_benchmark_sources import resolve
-from shortline_portfolio_v21 import simulate, metrics
+from shortline_portfolio_v21 import simulate, metrics, study
 
 D = [date(2026, 6, 1)+timedelta(days=i) for i in range(5)]
 
@@ -53,6 +53,36 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(r["metrics"]["trades"], 2)
         self.assertEqual(r["skipped"]["position_limit"], 3)
         self.assertEqual(r["skipped"]["duplicate_open_symbol"], 1)
+
+    def test_gap_stop(self):
+        f = frame([100,100,80,120,120])
+        f["High"], f["Low"] = f["Close"], f["Close"]
+        def signals(day):
+            return [{"symbol": "A", "strategy": "test", "atr_adjusted": 5}] if day == D[0] else []
+        r = simulate(D, {"A": f}, signals, capital=1000, fraction=1,
+                     hold=3, fee_bps=0, slippage_bps=0, stop_atr=2)
+        self.assertEqual(r["trades"][0]["exit_reason"], "gap_stop")
+        self.assertAlmostEqual(r["metrics"]["terminal_return"], -.2)
+
+    def test_intraday_stop(self):
+        f = frame([100]*5)
+        f["High"], f["Low"] = 100, 100
+        f.loc[D[1], "Low"] = 85
+        r = simulate(D, {"A": f}, lambda day: [{"symbol": "A", "strategy": "test",
+            "atr_adjusted": 5}] if day == D[0] else [], capital=1000, fraction=1,
+            hold=3, fee_bps=0, slippage_bps=0, stop_atr=2)
+        self.assertEqual(r["trades"][0]["exit_reason"], "intraday_stop")
+        self.assertAlmostEqual(r["metrics"]["terminal_return"], -.1)
+
+    def test_signal_history_and_low_coverage(self):
+        def scanner(market, codes, limit, now, download, **kwargs):
+            data = download(codes)
+            self.assertLessEqual(max(data.index), now.date())
+            return {"valid_data_count": 0, "candidates": []}
+        r = study("us", {"AAPL": frame([100]*5)}, D, scanner=scanner,
+                  resolver=lambda *args: (None, {"status": "unavailable"}), hold=1)
+        self.assertEqual(r["status"], "insufficient_coverage")
+        self.assertEqual(r["metrics"]["trades"], 0)
 
     def test_risk_ratios(self):
         r = metrics(100, [110,99,108.9], [10,-11,9.9])

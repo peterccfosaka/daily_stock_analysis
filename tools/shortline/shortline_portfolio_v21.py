@@ -8,7 +8,7 @@ from statistics import mean, stdev
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from shortline_benchmark_sources import INDEXES, resolve, valid
+from shortline_benchmark_sources import INDEXES, resolve
 from shortline_signal_study import normalize, adjusted_price, MODES
 from hk_us_pullback import POOLS, TZ, scan, symbol, completed_cutoff
 
@@ -32,13 +32,15 @@ def metrics(initial, navs, pnls):
 
 
 def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
-             max_positions=5, hold=5, fee_bps=15., slippage_bps=5.):
+             max_positions=5, hold=5, fee_bps=15., slippage_bps=5., stop_atr=None):
     days = list(sessions)
     if days != sorted(set(days)) or not days or not all(math.isfinite(x) for x in
         (capital, fraction, fee_bps, slippage_bps)) or not (capital > 0 and 0 < fraction <= 1
         and 1 <= max_positions <= 20 and 1 <= hold <= 20
         and 0 <= fee_bps <= 1000 and 0 <= slippage_bps <= 1000):
         raise ValueError("invalid calendar or parameters")
+    if stop_atr is not None and (not math.isfinite(stop_atr) or not .5 <= stop_atr <= 5):
+        raise ValueError("invalid stop ATR")
     fee, slip = fee_bps/10000, slippage_bps/10000
     cash, active, pending, ledger, trades, skips = capital, {}, [], [], [], {}
     realized = costs = 0.
@@ -65,12 +67,19 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
             if amount <= 0:
                 skip("insufficient_cash")
                 continue
+            stop = None
+            if stop_atr is not None:
+                atr = row.get("atr_adjusted")
+                if atr is None or not math.isfinite(atr) or atr <= 0 or op-stop_atr*atr <= 0:
+                    skip("invalid_stop_input")
+                    continue
+                stop = op-stop_atr*atr
             fill = op*(1+slip)
             units = amount/(fill*(1+fee))
             costs += units*(fill-op+fill*fee)
             cash -= amount
             active[ticker] = {"units": units, "cost": amount, "entry_date": str(day),
-                              "strategy": row["strategy"], "exit_i": i+hold-1}
+                              "strategy": row["strategy"], "exit_i": i+hold-1, "stop": stop}
         holdings = []
         for ticker, pos in list(active.items()):
             mark = get(ticker, day, "Close")
@@ -78,16 +87,25 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
                 # Do not hide missing held prices or select trades by future availability.
                 raise ValueError(f"missing held close {ticker} {day}; backtest invalid")
             units = pos["units"]
-            if i == pos["exit_i"]:
-                fill = mark*(1-slip)
+            exit_price, reason = mark, "time_exit" if i == pos["exit_i"] else None
+            if pos["stop"] is not None:
+                op, hi, lo = (get(ticker, day, k) for k in ("Open", "High", "Low"))
+                if any(v is None for v in (op, hi, lo)) or not lo <= min(op, mark) <= max(op, mark) <= hi:
+                    raise ValueError(f"invalid held OHLC {ticker} {day}; backtest invalid")
+                if op <= pos["stop"]:
+                    exit_price, reason = op, "gap_stop"
+                elif lo <= pos["stop"]:
+                    exit_price, reason = pos["stop"], "intraday_stop"
+            if reason is not None:
+                fill = exit_price*(1-slip)
                 proceeds = units*fill*(1-fee)
-                costs += units*(mark-fill+fill*fee)
+                costs += units*(exit_price-fill+fill*fee)
                 pnl = proceeds-pos["cost"]
                 cash += proceeds
                 realized += pnl
                 trades.append({"symbol": ticker, "strategy": pos["strategy"],
                     "entry_date": pos["entry_date"], "exit_date": str(day),
-                    "allocated": pos["cost"], "realized_pnl": pnl})
+                    "allocated": pos["cost"], "realized_pnl": pnl, "exit_reason": reason})
                 del active[ticker]
             else:
                 holdings.append({"symbol": ticker, "market_value": units*mark,
@@ -138,8 +156,21 @@ def study(market, frames, sessions, mode="auto", limit=5, csv_dir=None,
         coverage.append({"date": str(day), "coverage": ratio})
         if ratio < .8:
             return []
-        return [r for r in result["candidates"] if r["bar_date"] == str(day)
-                and r.get("signal") == "qualified"]
+        rows = []
+        for r in result["candidates"]:
+            if r["bar_date"] != str(day) or r.get("signal") != "qualified":
+                continue
+            row = dict(r)
+            if settings.get("stop_atr") is not None:
+                try:
+                    f = past[row["symbol"]]
+                    adj = adjusted_price(f, day, "Close")
+                    raw = float(f.loc[day, "Close"])
+                    row["atr_adjusted"] = float(row["atr14_raw"])*adj/raw
+                except (TypeError, ValueError, KeyError, OverflowError, ZeroDivisionError):
+                    row["atr_adjusted"] = None
+            rows.append(row)
+        return rows
     result = simulate(sessions, frames, signals, **settings)
     initial = settings.get("capital", 100000.)
     benchmarks = {}
@@ -152,12 +183,16 @@ def study(market, frames, sessions, mode="auto", limit=5, csv_dir=None,
             meta["metrics"] = metrics(initial, series, [])
             meta["excess_terminal_return"] = result["metrics"]["terminal_return"]-meta["metrics"]["terminal_return"]
         benchmarks[index] = meta
+    good = sum(r["coverage"] >= .8 for r in coverage)
+    status = ("no_eligible_sessions" if not coverage else "insufficient_coverage" if not good else
+              "partial_data" if good != len(coverage) or result["skipped"].get("missing_entry") or
+              any(m["status"] == "unavailable" for m in benchmarks.values()) else "complete")
     return {"kind": "daily_portfolio_research_v21", "market": market, "mode": mode,
-            "settings": settings, "limit": limit, "coverage": coverage,
+            "status": status, "settings": settings, "limit": limit, "coverage": coverage,
             "benchmarks": benchmarks, **result,
             "limitations": ["current curated universe; survivorship bias",
                 "adjusted fractional units, not actual shares or board lots; dividends/splits implicit",
-                "fixed holding period; no stop execution in this version",
+                "fixed holding period; optional entry-based ATR stop, gaps at open; no same-day proceeds reuse",
                 "fees and slippage are illustrative per side, no market impact or cash interest",
                 "Sharpe/Sortino use zero risk-free rate and 252 sessions; no-loss profit factor is null",
                 "benchmark is gross unadjusted price return; ETF proxy is not its index",
@@ -176,6 +211,7 @@ def main():
     p.add_argument("--max-positions", type=int, default=5)
     p.add_argument("--fee-bps", type=float, default=15.)
     p.add_argument("--slippage-bps", type=float, default=5.)
+    p.add_argument("--stop-atr", type=float, help="Optional fixed entry-based ATR stop, e.g. 2")
     p.add_argument("--benchmark-csv-dir")
     p.add_argument("--output", required=True)
     a = p.parse_args()
@@ -197,12 +233,12 @@ def main():
     out = study(a.market, frames, calendar(a.market, a.start, a.end), a.mode,
                 csv_dir=a.benchmark_csv_dir, capital=a.capital, fraction=a.fraction,
                 max_positions=a.max_positions, hold=a.hold, fee_bps=a.fee_bps,
-                slippage_bps=a.slippage_bps)
+                slippage_bps=a.slippage_bps, stop_atr=a.stop_atr)
     path = Path(a.output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, indent=2, allow_nan=False)+"\n", encoding="utf-8")
     pd.DataFrame([{k:v for k,v in r.items() if k!="holdings"} for r in out["daily"]]).to_csv(path.with_suffix(".csv"), index=False)
-    print(json.dumps({"metrics": out["metrics"], "skipped": out["skipped"],
+    print(json.dumps({"status": out["status"], "metrics": out["metrics"], "skipped": out["skipped"],
         "modeled_costs": out["modeled_costs"],
         "benchmarks": {k:{x:y for x,y in v.items() if x!="daily"} for k,v in out["benchmarks"].items()},
         "coverage_days_below_80pct": sum(r["coverage"]<.8 for r in out["coverage"])}, indent=2))
