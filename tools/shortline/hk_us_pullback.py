@@ -12,8 +12,8 @@ import pandas as pd
 
 # Illustrative, manually curated liquid-stock pools, NOT index membership lists.
 POOLS = {
-    "hk": "0005 0016 0027 0066 0175 0288 0388 0669 0700 0762 0883 0939 0941 1024 1211 1299 1810 2015 2318 2382 3690 3988 6690 9618 9888 9988 9999 0316 1919".split(),
-    "us": "AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO JPM COST WMT NFLX QCOM MU ORCL CRM V MA UNH".split(),
+    "hk": "0005 0016 0027 0066 0175 0288 0388 0669 0700 0762 0883 0939 0941 1024 1211 1299 1810 2015 2318 2382 3690 3988 6690 9618 9888 9988 9999 0316 1919 0001 0002 0003 0011 0012 0017 0069 0083 0101 0135 0144 0151 0168 0241 0267 0322 0386 0688 0857 0960 0968 0981 1038 1093 1109 1177 1398 1928 2020 2269 2628".split(),
+    "us": "AAPL MSFT NVDA AMZN GOOGL META TSLA AMD AVGO JPM COST WMT NFLX QCOM MU ORCL CRM V MA UNH XOM CVX COP SLB EOG BAC WFC GS MS C BRK-B PEP KO PG MCD SBUX NKE HD LOW TGT DIS CMCSA TMUS VZ T IBM NOW ADBE INTU AMAT LRCX KLAC TXN INTC ARM MRK JNJ ABBV LLY PFE".split(),
 }
 TZ = {"hk": "Asia/Hong_Kong", "us": "America/New_York"}
 MIN_AMOUNT = {"hk": 20_000_000, "us": 10_000_000}
@@ -156,6 +156,33 @@ def _near(f):
     return _public(f, PRIMARY, 100 * (1 - distance / .04), signal="watch_only",
                    unmet_conditions=[name for name, _ in failures], distance=round(distance, 8))
 
+def pool_regime(breadth, valid_count, universe_size):
+    """Heuristic based on the curated pool, not a broad market index."""
+    if universe_size < 20:
+        return "small_sample"
+    if valid_count / universe_size < .8 or breadth is None:
+        return "insufficient_coverage"
+    if breadth < .35:
+        return "defensive"
+    if breadth >= .60:
+        return "constructive"
+    return "mixed"
+
+
+def fallback_order(regime, alternatives):
+    """Keep hard filters; choose strategy order rather than forcing candidates."""
+    if regime == "insufficient_coverage":
+        return []
+    if regime == "defensive":
+        return [RECOVERY]
+    if regime == "constructive":
+        return [BREAKOUT, RECOVERY]
+    if regime == "mixed":
+        return [RECOVERY, BREAKOUT]
+    # Small custom pools cannot reliably represent market conditions.
+    return sorted((BREAKOUT, RECOVERY), key=lambda k: (-len(alternatives[k]), k != RECOVERY))
+
+
 def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, strategy=None):
     if strategy not in (None, PRIMARY, BREAKOUT, RECOVERY):
         raise ValueError('Unknown strategy')
@@ -210,19 +237,22 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
     chosen = manual_rows[:limit]
     used = {r["symbol"] for r in chosen}
     breadth = (sum(f["_gap"] > 0 for f in features) / len(features)) if features else None
+    regime = pool_regime(breadth, len(features), len(codes))
     alternatives = {}
-    selected = None
+    selected_fallbacks = []
     if adaptive and len(chosen) < limit and status != "data_unavailable":
         for fallback in (BREAKOUT, RECOVERY):
             rows = [_alternative(f, fallback) for f in features if f["symbol"] not in used]
             alternatives[fallback] = sorted((r for r in rows if r is not None), key=lambda r: (-r["score"], r["symbol"]))
-        # Choose coverage first; use stock-pool breadth only as a tie-breaker.
-        preferred = BREAKOUT if breadth is not None and breadth >= .5 else RECOVERY
-        selected = max(alternatives, key=lambda k: (len(alternatives[k]), k == preferred))
-        if alternatives[selected]:
-            chosen.extend(alternatives[selected][:limit - len(chosen)])
-        else:
-            selected = None
+        for fallback in fallback_order(regime, alternatives):
+            # A stock may meet both strategies; keep only its first signal.
+            used = {r["symbol"] for r in chosen}
+            add = [r for r in alternatives[fallback] if r["symbol"] not in used][:limit - len(chosen)]
+            if add:
+                chosen.extend(add)
+                selected_fallbacks.append(fallback)
+            if len(chosen) >= limit:
+                break
     used = {r["symbol"] for r in chosen}
     watch = []
     if adaptive and len(chosen) < limit:
@@ -231,7 +261,10 @@ def scan(market, tickers, limit=5, now=None, downloader=None, adaptive=True, str
     return {"status": status, "market": market, "strategy": strategy or PRIMARY, "cutoff": str(cutoff),
             "universe_size": len(codes), "passed": primary_count, "limit": limit,
             "diagnostics": dict(reasons), "candidates": chosen, "adaptive": adaptive,
-            "qualified_count": len(chosen), "manual_pass_count": len(manual_rows), "selected_fallback": selected,
+            "qualified_count": len(chosen), "manual_pass_count": len(manual_rows),
+            "selected_fallback": selected_fallbacks[0] if selected_fallbacks else None,
+            "selected_fallbacks": selected_fallbacks, "pool_regime": regime,
+            "pool_coverage": round(len(features) / len(codes), 4),
             "alternative_pass_counts": {k: len(v) for k, v in alternatives.items()},
             "pool_breadth_above_ma20": round(breadth, 4) if breadth is not None else None,
             "watchlist": watch, "valid_data_count": len(features),

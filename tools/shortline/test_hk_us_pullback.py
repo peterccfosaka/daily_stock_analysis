@@ -2,7 +2,8 @@ import unittest
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
-from hk_us_pullback import evaluate, scan, symbol, completed_cutoff
+from hk_us_pullback import (evaluate, scan, symbol, completed_cutoff, POOLS,
+                            pool_regime, fallback_order, BREAKOUT, RECOVERY)
 
 CUTOFF = date(2026, 11, 30)
 NOW = datetime(2026, 11, 30, 17, tzinfo=ZoneInfo('Asia/Hong_Kong'))
@@ -14,6 +15,54 @@ def bars():
 
 
 class PullbackTests(unittest.TestCase):
+    def test_expanded_pools_and_batches(self):
+        for market, pool in POOLS.items():
+            self.assertEqual(len(pool), 60)
+            self.assertEqual(len({symbol(t, market) for t in pool}), 60)
+            calls = []
+            def download(batch, **kwargs):
+                calls.append(len(batch))
+                return pd.concat({ticker: bars() for ticker in batch}, axis=1)
+            result = scan(market, pool, 5, NOW, download)
+            self.assertEqual(calls, [10] * 6)
+            self.assertEqual(result["universe_size"], 60)
+            self.assertLessEqual(len(result["candidates"]), 5)
+
+    def test_pool_regime_boundaries(self):
+        self.assertEqual(pool_regime(.34, 60, 60), "defensive")
+        self.assertEqual(pool_regime(.35, 60, 60), "mixed")
+        self.assertEqual(pool_regime(.60, 48, 60), "constructive")
+        self.assertEqual(pool_regime(.80, 47, 60), "insufficient_coverage")
+        self.assertEqual(pool_regime(.90, 5, 5), "small_sample")
+
+    def test_fallback_regime_order(self):
+        options = {BREAKOUT: [1, 2, 3], RECOVERY: [1]}
+        self.assertEqual(fallback_order("defensive", options), [RECOVERY])
+        self.assertEqual(fallback_order("mixed", options), [RECOVERY, BREAKOUT])
+        self.assertEqual(fallback_order("constructive", options), [BREAKOUT, RECOVERY])
+        self.assertEqual(fallback_order("insufficient_coverage", options), [])
+        self.assertEqual(fallback_order("small_sample", options), [BREAKOUT, RECOVERY])
+
+    def test_fallback_fill_and_dedup(self):
+        from unittest.mock import patch
+        import hk_us_pullback as engine
+        def download(batch, **kwargs):
+            return pd.concat({ticker: bars() for ticker in batch}, axis=1)
+        def fake_alternative(f, strategy):
+            code = f["symbol"]
+            allowed = {RECOVERY: {"0001.HK", "0002.HK"},
+                       BREAKOUT: {"0002.HK", "0003.HK", "0004.HK"}}
+            if code in allowed[strategy]:
+                return {"symbol": code, "score": 50, "strategy": strategy, "signal": "qualified"}
+        with patch.object(engine, "_strict", return_value=(None, "trend_filter")), \
+                patch.object(engine, "pool_regime", return_value="mixed"), \
+                patch.object(engine, "_alternative", side_effect=fake_alternative):
+            result = scan("hk", ["1", "2", "3", "4"], 5, NOW, download)
+        self.assertEqual(result["selected_fallbacks"], [RECOVERY, BREAKOUT])
+        self.assertEqual([r["symbol"] for r in result["candidates"]],
+                         ["0001.HK", "0002.HK", "0003.HK", "0004.HK"])
+        self.assertEqual(result["qualified_count"], 4)
+
     def test_codes(self):
         self.assertEqual(symbol('hk01810', 'hk'), '1810.HK')
         self.assertEqual(symbol('5', 'hk'), '0005.HK')
