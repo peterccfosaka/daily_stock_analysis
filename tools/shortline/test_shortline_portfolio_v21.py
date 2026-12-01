@@ -103,10 +103,10 @@ class BenchmarkTests(unittest.TestCase):
     def test_proxy_is_not_index(self):
         def fetch(ticker,*args):
             return frame([1]*5) if ticker=="3067.HK" else frame([1]*4)
-        f, m = resolve("hk","^HSTECH",D,fetch=fetch,hk_fetch=lambda *a: frame([1]*4))
+        f, m = resolve("hk","^HSTECH",D,fetch=fetch,hk_fetch=lambda *a: frame([1]*4), sina_fetch=lambda *a: frame([1]*4))
         self.assertEqual(m["status"], "proxy")
         self.assertEqual(m["symbol"], "3067.HK")
-        self.assertEqual(len(m["attempts"]), 2)
+        self.assertEqual(len(m["attempts"]), 4)
 
     def test_missing_not_filled(self):
         f, m = resolve("us","^GSPC",D,fetch=lambda *a: frame([1]*4))

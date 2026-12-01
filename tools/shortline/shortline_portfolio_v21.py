@@ -76,10 +76,12 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
                 stop = op-stop_atr*atr
             fill = op*(1+slip)
             units = amount/(fill*(1+fee))
-            costs += units*(fill-op+fill*fee)
+            entry_cost = units*(fill-op+fill*fee)
+            costs += entry_cost
             cash -= amount
             active[ticker] = {"units": units, "cost": amount, "entry_date": str(day),
-                              "strategy": row["strategy"], "exit_i": i+hold-1, "stop": stop}
+                              "strategy": row["strategy"], "exit_i": i+hold-1, "stop": stop,
+                              "entry_cost": entry_cost}
         holdings = []
         for ticker, pos in list(active.items()):
             mark = get(ticker, day, "Close")
@@ -99,13 +101,15 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
             if reason is not None:
                 fill = exit_price*(1-slip)
                 proceeds = units*fill*(1-fee)
-                costs += units*(exit_price-fill+fill*fee)
+                exit_cost = units*(exit_price-fill+fill*fee)
+                costs += exit_cost
                 pnl = proceeds-pos["cost"]
                 cash += proceeds
                 realized += pnl
                 trades.append({"symbol": ticker, "strategy": pos["strategy"],
                     "entry_date": pos["entry_date"], "exit_date": str(day),
-                    "allocated": pos["cost"], "realized_pnl": pnl, "exit_reason": reason})
+                    "allocated": pos["cost"], "realized_pnl": pnl, "exit_reason": reason,
+                    "modeled_cost": pos["entry_cost"]+exit_cost})
                 del active[ticker]
             else:
                 holdings.append({"symbol": ticker, "market_value": units*mark,
@@ -199,6 +203,23 @@ def study(market, frames, sessions, mode="auto", limit=5, csv_dir=None,
                 "historical research, not independent holdout or profitability evidence"]}
 
 
+def download_frames(market, start, end):
+    import yfinance as yf
+    frames = {}
+    codes = [symbol(t, market) for t in POOLS[market]]
+    for i in range(0, len(codes), 10):
+        batch = codes[i:i+10]
+        try:
+            data = yf.download(batch, start=str(start-timedelta(days=180)),
+                end=str(end+timedelta(days=1)), interval="1d", auto_adjust=False,
+                group_by="ticker", threads=False, progress=False, timeout=15)
+        except Exception:
+            data = pd.DataFrame()
+        for ticker in batch:
+            frames[ticker] = data[ticker] if isinstance(data.columns, pd.MultiIndex) and ticker in data.columns.get_level_values(0) else pd.DataFrame()
+    return frames
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--market", choices=POOLS, required=True)
@@ -217,19 +238,7 @@ def main():
     a = p.parse_args()
     if not 0 <= (a.end-a.start).days <= 366 or a.end > completed_cutoff(a.market):
         p.error("use a completed interval no longer than 366 days")
-    import yfinance as yf
-    frames = {}
-    codes = [symbol(t, a.market) for t in POOLS[a.market]]
-    for i in range(0, len(codes), 10):
-        batch = codes[i:i+10]
-        try:
-            data = yf.download(batch, start=str(a.start-timedelta(days=180)),
-                end=str(a.end+timedelta(days=1)), interval="1d", auto_adjust=False,
-                group_by="ticker", threads=False, progress=False, timeout=15)
-        except Exception:
-            data = pd.DataFrame()
-        for ticker in batch:
-            frames[ticker] = data[ticker] if isinstance(data.columns, pd.MultiIndex) and ticker in data.columns.get_level_values(0) else pd.DataFrame()
+    frames = download_frames(a.market, a.start, a.end)
     out = study(a.market, frames, calendar(a.market, a.start, a.end), a.mode,
                 csv_dir=a.benchmark_csv_dir, capital=a.capital, fraction=a.fraction,
                 max_positions=a.max_positions, hold=a.hold, fee_bps=a.fee_bps,

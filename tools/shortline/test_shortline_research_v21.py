@@ -1,0 +1,93 @@
+import unittest
+from datetime import date, timedelta
+import pandas as pd
+
+from shortline_benchmark_sources import resolve
+from shortline_research_v21 import attribution, market_features, allowed, run
+
+D = [date(2026, 1, 1)+timedelta(days=i) for i in range(60)]
+
+def frame(values):
+    return pd.DataFrame({"Open": values, "Close": values, "Adj Close": values,
+                         "Volume": [100]*len(values)}, index=D[:len(values)])
+
+def unavailable(*args):
+    raise ValueError("offline fixture")
+
+class ResearchTests(unittest.TestCase):
+    def test_yahoo_alias(self):
+        def fetch(ticker, *args):
+            return frame([100]*60) if ticker == "HSTECH.HK" else frame([100]*3)
+        _, m = resolve("hk", "^HSTECH", D, fetch=fetch, hk_fetch=unavailable, sina_fetch=unavailable)
+        self.assertEqual((m["status"], m["symbol"]), ("exact", "HSTECH.HK"))
+
+    def test_sina_exact(self):
+        _, m = resolve("hk", "^HSTECH", D, fetch=unavailable,
+                       hk_fetch=unavailable, sina_fetch=lambda *a: frame([100]*60))
+        self.assertEqual((m["status"], m["provider"]), ("exact", "akshare_sina"))
+
+    def test_second_proxy(self):
+        def fetch(ticker, *args):
+            return frame([100]*60) if ticker == "3033.HK" else frame([100]*3)
+        _, m = resolve("hk", "^HSTECH", D, fetch=fetch, hk_fetch=unavailable, sina_fetch=unavailable)
+        self.assertEqual((m["status"], m["symbol"]), ("proxy", "3033.HK"))
+
+    def test_reject_missing_session(self):
+        _, m = resolve("hk", "^HSTECH", D, fetch=lambda *a: frame([100]*59),
+                       hk_fetch=unavailable, sina_fetch=unavailable)
+        self.assertEqual(m["status"], "unavailable")
+
+    def test_features_no_future(self):
+        f, b = frame([100+i*2 for i in range(60)]), frame([100+i for i in range(60)])
+        expected = market_features(f,b,D,D[49])
+        self.assertGreater(expected[0], 0)
+        self.assertEqual(expected[1], "bullish")
+        f.loc[D[59], "Adj Close"] = 1
+        b.loc[D[59], "Close"] = 1
+        self.assertEqual(expected, market_features(f,b,D,D[49]))
+        self.assertEqual(market_features(f,b,D,D[48]), (None,"unknown"))
+        self.assertIsNone(market_features(f.drop(D[40]),b,D,D[49])[0])
+
+    def test_gates_fail_closed(self):
+        self.assertFalse(allowed({},None,"unknown","relative_strength"))
+        self.assertFalse(allowed({},None,"unknown","non_defensive"))
+        self.assertFalse(allowed({"reward_risk_ratio":1.49},None,"mixed","reward_risk"))
+        self.assertTrue(allowed({"reward_risk_ratio":1.5},None,"mixed","reward_risk"))
+
+    def test_attribution(self):
+        report = {"kind":"daily_portfolio_research_v21","settings":{"capital":1000},
+                  "daily":[{"date":str(d),"nav":1005} for d in D[:5]],
+                  "trades":[{"symbol":"A","strategy":"x","entry_date":str(D[0]),
+                             "exit_date":str(D[1]),"allocated":100,"realized_pnl":10,"exit_reason":"time_exit"},
+                            {"symbol":"A","strategy":"y","entry_date":str(D[2]),
+                             "exit_date":str(D[3]),"allocated":100,"realized_pnl":-5,"exit_reason":"gap_stop"}],
+                  "modeled_costs":2,"skipped":{}}
+        r = attribution(report)
+        self.assertEqual(r["net_pnl"],5)
+        self.assertEqual(r["reentries_within_5_sessions"],1)
+        self.assertAlmostEqual(r["by_strategy"]["x"]["capital_return_contribution"],.01)
+        report["daily"][-1]["nav"] = 1010
+        with self.assertRaises(ValueError):
+            attribution(report)
+
+    def test_replay_costs_and_no_proxy_gate(self):
+        def resolver(m,index,days,csv):
+            return frame([100]*60).loc[days], {"status":"proxy","provider":"fixture"}
+        calls = []
+        def scanner(m,codes,n,now,download,**kwargs):
+            calls.append(now.date())
+            return {"valid_data_count":1,"candidates":[{"symbol":"AAPL","bar_date":str(now.date()),
+                     "signal":"qualified","strategy":"x","reward_risk_ratio":1.0}]}
+        r = run("us",{"AAPL":frame([100]*60)},D[50:],D,resolver=resolver,scanner=scanner,
+                hold=1,fee_bps=15,slippage_bps=5)
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertLess(r["baseline"]["metrics"]["terminal_return"],0)
+        self.assertAlmostEqual(r["scenarios"]["zero_cost"]["metrics"]["terminal_return"],0)
+        self.assertEqual(r["scenarios"]["reward_risk"]["metrics"]["trades"],0)
+        self.assertEqual(r["scenarios"]["relative_strength"]["status"],"unavailable")
+        x = r["baseline"]["attribution"]
+        self.assertAlmostEqual(x["by_strategy"]["x"]["modeled_costs"], x["modeled_costs"])
+        self.assertIn("unknown", r["baseline"]["by_strategy_regime"]["x"])
+
+if __name__ == "__main__":
+    unittest.main()
