@@ -107,5 +107,26 @@ class PullbackTests(unittest.TestCase):
         self.assertEqual(r['watchlist'], [])
 
 
+    def test_manual_breakout(self):
+        h = bars()
+        h.loc[h.index[-1], ['Close', 'Adj Close']] = 119.0
+        h.loc[h.index[-1], 'Volume'] = 2_000_000
+        def download(batch, **kwargs): return pd.concat({t: h for t in batch}, axis=1)
+        r = scan('hk', ['5'], 5, NOW, download, strategy='volume_breakout_pilot')
+        self.assertFalse(r['adaptive'])
+        self.assertEqual(r['strategy'], 'volume_breakout_pilot')
+        self.assertEqual(r['qualified_count'], 1)
+        self.assertIsNone(r['selected_fallback'])
+        self.assertEqual(r['watchlist'], [])
+
+    def test_auto_keeps_primary_identity(self):
+        r = scan('hk', ['5'], 5, NOW, lambda batch, **kw: pd.concat({t: bars() for t in batch}, axis=1))
+        self.assertEqual(r['strategy'], 'shrink_pullback_pilot')
+
+    def test_invalid_manual_strategy(self):
+        with self.assertRaises(ValueError):
+            scan('hk', ['5'], strategy='unknown')
+
+
 if __name__ == '__main__':
     unittest.main()
