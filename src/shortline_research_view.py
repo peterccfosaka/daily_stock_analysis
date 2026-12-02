@@ -117,7 +117,7 @@ def project(key, d):
         if key == 'attribution':
             result['by_exit_reason'] = {k: fields(v, ATTR) for k, v in obj(d.get('by_exit_reason', {})).items()}
             result['turnover'] = fields(d, ('entry_allocation_turnover', 'reentries_within_5_sessions', 'trades_per_20_sessions'))
-    elif key in ('quality', 'overlay', 'portfolio_refresh'):
+    elif key in ('quality', 'overlay'):
         result['records'] = [dict(symbol=label(r.get('symbol')), date=label(r.get('date')),
                                   status=label(r.get('status')), reason=label(r.get('reason')),
                                   sources={k: label(obj(v).get('status')) for k, v in obj(r.get('sources', {})).items()})
