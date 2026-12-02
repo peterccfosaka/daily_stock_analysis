@@ -9,6 +9,7 @@ from pathlib import Path
 MAX_BYTES = 8 * 1024 * 1024
 REPORTS = {
     'portfolio': ('portfolio', 'daily_portfolio_research_v21'),
+    'portfolio_refresh': ('portfolio_refresh', 'daily_portfolio_research_v21'),
     'attribution': ('attribution', 'portfolio_attribution_v21'),
     'diagnosis': ('diagnosis', 'trade_diagnosis_v21'),
     'experiments': ('experiments', 'portfolio_experiments_v21'),
@@ -106,7 +107,7 @@ def series(rows):
 def project(key, d):
     result = {'kind': d['kind'], 'start': label(d.get('start')), 'end': label(d.get('end')),
               'limitations': labels(d.get('limitations'))}
-    if key == 'portfolio':
+    if key in ('portfolio', 'portfolio_refresh'):
         result.update(case(d), daily=series(d['daily']), benchmarks=benchmarks(d.get('benchmarks', {})),
                       coverage_days_below_80pct=sum(num(r.get('coverage')) is not None and r['coverage'] < .8
                                                    for r in d.get('coverage', [])))
@@ -116,7 +117,7 @@ def project(key, d):
         if key == 'attribution':
             result['by_exit_reason'] = {k: fields(v, ATTR) for k, v in obj(d.get('by_exit_reason', {})).items()}
             result['turnover'] = fields(d, ('entry_allocation_turnover', 'reentries_within_5_sessions', 'trades_per_20_sessions'))
-    elif key in ('quality', 'overlay'):
+    elif key in ('quality', 'overlay', 'portfolio_refresh'):
         result['records'] = [dict(symbol=label(r.get('symbol')), date=label(r.get('date')),
                                   status=label(r.get('status')), reason=label(r.get('reason')),
                                   sources={k: label(obj(v).get('status')) for k, v in obj(r.get('sources', {})).items()})
