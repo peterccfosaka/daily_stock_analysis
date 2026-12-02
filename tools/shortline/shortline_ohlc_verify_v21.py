@@ -69,7 +69,7 @@ def targets(report):
     result = {}
     for record in report["records"]:
         ticker = record["symbol"]
-        if not re.fullmatch(r"[0-9]{4,5}\\.HK", ticker):
+        if not re.fullmatch(r"[0-9]{4,5}\.HK", ticker):
             raise ValueError("invalid HK ticker")
         for bar in record["invalid_bars"]:
             d = date.fromisoformat(bar["date"]).isoformat()
