@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { Menu, Search } from 'lucide-react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
 import { SidebarNav } from './SidebarNav';
 import { CommandPalette } from './CommandPalette';
@@ -20,6 +20,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const collapsed = false;
   const { t } = useUiLanguage();
+  const screening = useLocation().pathname === '/screening';
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -45,7 +46,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
         aria-hidden={paletteOpen ? true : undefined}
         inert={paletteOpen || undefined}
       >
-      <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex items-start justify-between px-3">
+      <div data-testid="shell-toolbar" className={cn(screening ? "relative z-40 flex flex-wrap items-center justify-between gap-2 bg-background px-3 py-3" : "pointer-events-none fixed inset-x-0 top-3 z-40 flex items-start justify-between px-3")}>
         <button
           type="button"
           onClick={() => setMobileOpen(true)}
@@ -54,7 +55,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
         >
           <Menu className="h-5 w-5" />
         </button>
-        <div className="pointer-events-auto ml-auto flex items-center gap-2">
+        <div className={cn("pointer-events-auto ml-auto flex items-center gap-2", screening && "flex-wrap justify-end")}>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -87,7 +88,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
           <SidebarNav collapsed={collapsed} variant="rail" onNavigate={() => setMobileOpen(false)} />
         </aside>
 
-        <main className="min-h-0 min-w-0 flex-1 pt-14 lg:pl-3 lg:pt-10 touch-pan-y">
+        <main className={cn("min-h-0 min-w-0 flex-1 lg:pl-3", screening ? "touch-auto" : "pt-14 lg:pt-10 touch-pan-y")}>
           {children ?? <Outlet />}
         </main>
       </div>
