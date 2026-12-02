@@ -142,7 +142,7 @@ def dashboard(root: Path, market: str):
         raise ValueError('invalid market')
     reports = {}
     for key, (suffix, kind) in REPORTS.items():
-        if market == 'us' and key in ('quality', 'overlay'):
+        if market == 'us' and key in ('quality', 'overlay', 'portfolio_refresh'):
             continue
         name = f'{market}_{suffix}_v21.json'
         item = {'filename': name, 'state': 'missing', 'data': None}
