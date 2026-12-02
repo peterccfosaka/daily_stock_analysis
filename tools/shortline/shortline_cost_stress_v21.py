@@ -82,6 +82,26 @@ def scenario_settings(multiplier):
             "slippage_bps": SETTINGS["slippage_bps"]*multiplier}
 
 
+def stop_failure_detail(frame, signal_day, holding_days, atr_raw, price):
+    """Explain a rejected stop outcome without changing eligibility or imputing data."""
+    try:
+        atr = float(atr_raw)
+        if not math.isfinite(atr) or atr <= 0:
+            return {"reason": "invalid_atr", "date": str(signal_day)}
+    except (TypeError, ValueError, OverflowError):
+        return {"reason": "invalid_atr", "date": str(signal_day)}
+    for day, fields in [(signal_day, ("Close",)), *[(d, ("Open", "High", "Low", "Close")) for d in holding_days]]:
+        if day not in frame.index:
+            return {"reason": "missing_bar", "date": str(day)}
+        values = {f: price(frame, day, f) for f in fields}
+        bad = [f for f,v in values.items() if v is None]
+        if bad:
+            return {"reason": "invalid_adjusted_price_or_volume", "date": str(day), "fields": bad}
+        if len(fields) == 4 and not values["Low"] <= min(values["Open"], values["Close"]) <= max(values["Open"], values["Close"]) <= values["High"]:
+            return {"reason": "invalid_ohlc_order", "date": str(day)}
+    return {"reason": "stop_geometry_or_other_invalid_input", "date": str(signal_day)}
+
+
 def run(market, frames, sessions, history_sessions, resolver=None, scanner=None):
     import pandas as pd
     from hk_us_pullback import scan, symbol, TZ
@@ -113,6 +133,7 @@ def run(market, frames, sessions, history_sessions, resolver=None, scanner=None)
     gates, folds = {}, []
     for start, stop, cutoff in plan:
         training, missing, low_coverage = [], 0, 0
+        missing_details = []
         # Restrict data reads to completed training outcomes, before cutoff.
         for i in range(start):
             if i+HOLD >= start or sessions[i+HOLD] >= cutoff:
@@ -125,26 +146,36 @@ def run(market, frames, sessions, history_sessions, resolver=None, scanner=None)
             for row in raw["candidates"]:
                 if row.get("signal") != "qualified" or row.get("bar_date") != str(day):
                     continue
+                stage = "entry_price"
+                detail = {}
                 try:
                     a = adjusted_price(frames[row["symbol"]], entry, "Open")
+                    stage = "stop_outcome"
                     stopped = stop_scenario(frames[row["symbol"]], day,
                                             sessions[i+1:i+HOLD+1], row.get("atr14_raw"), 2.)
                     if stopped is None:
+                        detail = stop_failure_detail(frames[row["symbol"]], day, sessions[i+1:i+HOLD+1], row.get("atr14_raw"), adjusted_price)
                         raise ValueError("missing or invalid stopped outcome")
+                    stage = "exit_date"
                     exit_day = date.fromisoformat(stopped["exit_date"])
                     if not entry <= exit_day <= scheduled_exit:
                         raise ValueError("invalid exit date")
+                    stage = "net_return"
                     net = net_return(a, stopped["exit_price"])
                     # Same actual exit date; index close is only a proxy for intraday stop.
                     exit_field = "Open" if stopped["exit_reason"] == "gap_stop" else "Close"
+                    stage = "benchmark"
                     op, cl = float(idx.loc[entry,"Open"]), float(idx.loc[exit_day,exit_field])
                     if not all(math.isfinite(x) and x > 0 for x in (op,cl)):
                         raise ValueError("missing benchmark")
                     excess = net-(cl/op-1)
                     if not math.isfinite(excess):
                         raise ValueError("invalid excess")
-                except (KeyError, ValueError, TypeError, OverflowError):
+                except (KeyError, ValueError, TypeError, OverflowError) as exc:
                     missing += 1
+                    missing_details.append(dict(symbol=row["symbol"], strategy=row["strategy"],
+                        signal_date=str(day), entry_date=str(entry), scheduled_exit=str(scheduled_exit),
+                        stage=stage, error_type=type(exc).__name__, **detail))
                     continue
                 training.append(dict(strategy=row["strategy"], regime=regime(row,day),
                                      signal_date=day, exit_date=exit_day, net=net, excess=excess))
@@ -156,7 +187,8 @@ def run(market, frames, sessions, history_sessions, resolver=None, scanner=None)
             gates[day] = allowed
         folds.append(dict(start=str(sessions[start]), end=str(sessions[stop-1]),
                           embargo_cutoff=str(cutoff), training_observations=len(training),
-                          missing_training_outcomes=missing, low_coverage_training_days=low_coverage,
+                          missing_training_outcomes=missing, missing_training_details=missing_details,
+                          low_coverage_training_days=low_coverage,
                           allowed_groups=[list(k) for k in sorted(allowed)], evidence=evidence))
     test = sessions[TRAIN:]
     benchmarks = {}
@@ -226,6 +258,21 @@ def self_test():
             self.assertEqual(scenario_settings(2)["slippage_bps"], 10)
             with self.assertRaises(ValueError):
                 scenario_settings(.7)
+        def test_diagnostic_missing_bar(self):
+            from types import SimpleNamespace
+            f=SimpleNamespace(index={1,2})
+            self.assertEqual(stop_failure_detail(f,1,[2,3],1,lambda *args: 10),
+                             {"reason":"missing_bar","date":"3"})
+        def test_diagnostic_invalid_volume_or_price(self):
+            from types import SimpleNamespace
+            f=SimpleNamespace(index={1,2})
+            self.assertEqual(stop_failure_detail(f,1,[2],1,lambda f,d,k: None if d==2 and k=="Low" else 10)["fields"],["Low"])
+        def test_diagnostic_invalid_atr(self):
+            self.assertEqual(stop_failure_detail(None,1,[2],None,None)["reason"],"invalid_atr")
+        def test_diagnostic_ohlc_order(self):
+            from types import SimpleNamespace
+            f=SimpleNamespace(index={1,2})
+            self.assertEqual(stop_failure_detail(f,1,[2],1,lambda f,d,k: 12 if k=="Low" else 10)["reason"],"invalid_ohlc_order")
         def test_positive(self):
             self.assertEqual(eligible(self.rows(), 20)[0], {("s","bullish")})
         def test_embargo(self):
