@@ -39,6 +39,28 @@ class ResearchViewTests(unittest.TestCase):
         self.assertNotIn('secret', d)
         self.assertEqual(p.read_bytes(), before)
 
+    def test_refresh_keeps_original_and_is_hk_only(self):
+        original = self.save('hk_portfolio_v21.json', self.portfolio())
+        before = original.read_bytes()
+        self.assertEqual(dashboard(self.root, 'hk')['reports']['portfolio_refresh']['state'], 'missing')
+        refreshed = self.portfolio()
+        refreshed['status'] = 'complete'
+        refreshed['benchmarks']['^HSTECH'] = {'status': 'exact', 'provider': 'akshare_sina'}
+        self.save('hk_portfolio_refresh_v21.json', refreshed)
+        reports = dashboard(self.root, 'hk')['reports']
+        self.assertEqual(reports['portfolio']['data']['status'], 'partial_data')
+        self.assertEqual(reports['portfolio_refresh']['data']['status'], 'complete')
+        self.assertEqual(reports['portfolio_refresh']['data']['benchmarks']['^HSTECH']['status'], 'exact')
+        self.assertEqual(original.read_bytes(), before)
+        self.assertNotIn('portfolio_refresh', dashboard(self.root, 'us')['reports'])
+
+    def test_invalid_refresh_does_not_hide_baseline(self):
+        self.save('hk_portfolio_v21.json', self.portfolio())
+        (self.root / 'hk_portfolio_refresh_v21.json').write_text('{')
+        reports = dashboard(self.root, 'hk')['reports']
+        self.assertEqual(reports['portfolio']['state'], 'available')
+        self.assertEqual(reports['portfolio_refresh']['state'], 'invalid')
+
     def test_wrong_market_and_invalid_nav(self):
         d = self.portfolio()
         d['market'] = 'us'
