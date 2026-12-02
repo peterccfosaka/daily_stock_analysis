@@ -1,18 +1,22 @@
-"""Step 16C.4: compare audited HK bars against three provider feeds.
+"""Step 16C.4: compare audited HK bars against provider feeds, including opt-in DataCedar.
 Evidence only; no historical data mutation, no gate changes, no trading.
 """
 import argparse
 import contextlib
 import json
 import math
+import os
+import time
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 FIELDS = ("Open", "High", "Low", "Close")
-PROVIDERS = ("akshare_sina", "akshare_eastmoney", "tencent_raw")
+PROVIDERS = ("akshare_sina", "akshare_eastmoney", "tencent_raw", "datacedar_raw")
+MAX_DATACEDAR_REQUESTS = 4  # per invocation; no retries or paid fallback
 TOL = 0.0001  # floating representation only, not a tick allowance
 
 
@@ -111,7 +115,66 @@ def tencent_rows(payload, symbol, days):
     return out
 
 
+def datacedar_rows(payload, sid, days):
+    """Require exact instrument, HKD, daily raw bars, and complete page."""
+    if not isinstance(payload, dict):
+        raise ValueError("invalid response")
+    meta, page, rows = payload.get("meta"), payload.get("pagination"), payload.get("data")
+    if (not isinstance(meta, dict) or meta.get("sid") != sid
+            or meta.get("exchange") != "hkex" or meta.get("currency") != "HKD"
+            or meta.get("timezone") != "Asia/Hong_Kong"):
+        raise ValueError("wrong instrument metadata")
+    if (not isinstance(page, dict) or page.get("has_more") is not False
+            or page.get("next_cursor") is not None or not isinstance(rows, list)):
+        raise ValueError("incomplete or invalid page")
+    by_day = {}
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("sid") != sid
+                or row.get("timeframe") != "1Day" or row.get("adjustment") != "raw"):
+            raise ValueError("wrong instrument, timeframe or price basis")
+        ts = int(row["ts_ms"])
+        d = datetime.fromtimestamp(ts/1000, timezone.utc).astimezone(ZoneInfo("Asia/Hong_Kong")).date().isoformat()
+        by_day.setdefault(d, []).append(row)
+    out = {}
+    for day in days:
+        matches = by_day.get(day, [])
+        if len(matches) != 1:
+            out[day] = {"status":"missing_or_duplicate_date"}
+            continue
+        p = prices({k:matches[0].get(k.lower()) for k in FIELDS})
+        out[day] = {"status":"ok" if valid(p) else "invalid_ohlc",
+                    "prices":p, "attribution":str(meta.get("attribution") or "")[:500]}
+    return out
+
+
+def datacedar_download(ticker, days):
+    key = os.environ.get("DATACEDAR_KEY", "").strip()
+    if not key:
+        return {d:{"status":"unavailable","reason":"free_api_key_not_configured"} for d in days}
+    if not re.fullmatch(r"[0-9]{4,5}\.HK", ticker):
+        raise ValueError("invalid HK ticker")
+    dates = [date.fromisoformat(d) for d in days]
+    if not dates or (max(dates)-min(dates)).days > 365:
+        raise ValueError("request window exceeds research bound")
+    import requests
+    sid = "hkex:" + ticker.split(".")[0].lstrip("0").zfill(4)
+    # Date-only upper bound is midnight UTC; include the following day,
+    # then enforce exact local session dates in the parser.
+    time.sleep(1.1)
+    response = requests.get(
+        "https://api.datacedar.com/v3/stocks/" + sid + "/bars",
+        params={"timeframe":"1d","adjustment":"raw","start":str(min(dates)),
+                "end":str(max(dates)+timedelta(days=1)),"limit":500},
+        headers={"X-API-Key":key,"Accept":"application/json"},
+        timeout=(5,15), allow_redirects=False)
+    if response.status_code != 200:
+        return {d:{"status":"unavailable","reason":"http_"+str(response.status_code)} for d in days}
+    return datacedar_rows(response.json(), sid, days)
+
+
 def download(provider, ticker, days):
+    if provider == "datacedar_raw":
+        return datacedar_download(ticker, days)
     if provider == "tencent_raw":
         import requests
         if not re.fullmatch(r"[0-9]{4,5}\.HK", ticker):
@@ -170,9 +233,14 @@ def bounded_fetch(provider,ticker,days):
 def build(report,fetch=bounded_fetch):
     entries=targets(report)
     batches={}
-    for ticker in sorted({k[0] for k in entries}):
+    for i, ticker in enumerate(sorted({k[0] for k in entries})):
         days=sorted(d for t,d in entries if t==ticker)
-        batches[ticker]={p:fetch(p,ticker,days) for p in PROVIDERS}
+        batches[ticker]={}
+        for p in PROVIDERS:
+            if p == "datacedar_raw" and i >= MAX_DATACEDAR_REQUESTS:
+                batches[ticker][p]={d:{"status":"unavailable","reason":"request_budget_exhausted"} for d in days}
+            else:
+                batches[ticker][p]=fetch(p,ticker,days)
     records=[]
     for (ticker,day),v in sorted(entries.items()):
         sources={p:batches[ticker][p].get(day,{"status":"missing_date"}) for p in PROVIDERS}
@@ -186,6 +254,8 @@ def build(report,fetch=bounded_fetch):
                            "provider consensus is evidence, not official exchange verification",
                            "providers may share upstream data; no assumption of statistical independence",
                            "Tencent raw day endpoint is undocumented and may be unavailable",
+                           "DataCedar is optional; requires a user-selected free key, no paid fallback",
+                           "DataCedar request cap is four per invocation; providers may share upstream data",
                            "all available valid sources must agree; unresolved bars remain quarantined",
                            "candidate only; no changes to original prices, ATR or policy"]}
 
@@ -252,6 +322,47 @@ def self_test():
             self.assertEqual(tencent_rows(payload,"hk00322",[day])[day]["status"],"invalid_ohlc")
             payload["data"]["hk00322"]["day"].append(row)
             self.assertEqual(tencent_rows(payload,"hk00322",[day])[day]["status"],"missing_or_duplicate_date")
+        def cedar_payload(self):
+            sid="hkex:0322"
+            ts=int(datetime(2026,4,30,9,30,tzinfo=ZoneInfo("Asia/Hong_Kong")).timestamp()*1000)
+            return {"meta":{"sid":sid,"exchange":"hkex","currency":"HKD","timezone":"Asia/Hong_Kong"},
+                    "pagination":{"has_more":False,"next_cursor":None},
+                    "data":[{"sid":sid,"timeframe":"1Day","ts_ms":str(ts),"adjustment":"raw",
+                             **{k.lower():v for k,v in self.good.items()}}]}
+        def test_cedar_raw(self):
+            out=datacedar_rows(self.cedar_payload(),"hkex:0322",["2026-04-30","2026-05-01"])
+            self.assertEqual(out["2026-04-30"]["prices"],self.good)
+            self.assertEqual(out["2026-05-01"]["status"],"missing_or_duplicate_date")
+        def test_cedar_wrong_basis_or_symbol(self):
+            for k,v in (("adjustment","all"),("sid","hkex:0168"),("timeframe","1Min")):
+                payload=self.cedar_payload()
+                payload["data"][0][k]=v
+                with self.assertRaises(ValueError):
+                    datacedar_rows(payload,"hkex:0322",["2026-04-30"])
+        def test_cedar_wrong_currency(self):
+            payload=self.cedar_payload()
+            payload["meta"]["currency"]="USD"
+            with self.assertRaises(ValueError):
+                datacedar_rows(payload,"hkex:0322",["2026-04-30"])
+        def test_cedar_incomplete_page(self):
+            payload=self.cedar_payload()
+            payload["pagination"]["has_more"]=True
+            with self.assertRaises(ValueError):
+                datacedar_rows(payload,"hkex:0322",["2026-04-30"])
+        def test_cedar_duplicate_date(self):
+            payload=self.cedar_payload()
+            payload["data"]*=2
+            self.assertEqual(datacedar_rows(payload,"hkex:0322",["2026-04-30"])["2026-04-30"]["status"],"missing_or_duplicate_date")
+        def test_cedar_no_key(self):
+            from unittest.mock import patch
+            with patch.dict(os.environ,{"DATACEDAR_KEY":""}):
+                self.assertEqual(datacedar_download("0322.HK",["2026-04-30"])["2026-04-30"]["reason"],"free_api_key_not_configured")
+        def test_cedar_consensus(self):
+            sources={"tencent_raw":{"status":"ok","prices":self.good},
+                     "datacedar_raw":{"status":"ok","prices":self.good}}
+            self.assertEqual(compare(self.original,sources)["status"],"candidate_only")
+            sources["datacedar_raw"]["prices"]={**self.good,"High":12.70}
+            self.assertEqual(compare(self.original,sources)["reason"],"providers_disagree")
     return 0 if unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests)).wasSuccessful() else 1
 
 
