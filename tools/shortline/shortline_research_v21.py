@@ -13,6 +13,7 @@ from shortline_benchmark_sources import INDEXES, resolve
 from shortline_portfolio_v21 import study, calendar, download_frames
 from shortline_signal_study import normalize, adjusted_price
 from hk_us_pullback import symbol, completed_cutoff
+from shortline_entry_v21 import ENTRY_GATES, entry_allowed
 
 
 def attribution(report):
@@ -93,6 +94,8 @@ def market_features(stock, benchmark, sessions, day):
 
 
 def allowed(row, relative, regime, gate):
+    if gate in ENTRY_GATES:
+        return entry_allowed(row, gate)
     if gate == "relative_strength":
         return relative is not None and relative > 0
     if gate == "reward_risk":
@@ -106,7 +109,7 @@ def allowed(row, relative, regime, gate):
 
 
 def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resolve, scanner=None,
-        **settings):
+        entry_study=False, **settings):
     from hk_us_pullback import scan
     scanner = scanner or scan
     frames = {symbol(k, market): normalize(v) for k,v in frames.items()}
@@ -177,14 +180,18 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
     baseline = scenario("baseline")
     scenarios = {}
     # Fixed in advance, not optimized on this data.
-    for name, fee, slip in (("zero_cost",0,0),("lower_cost",5,5),("higher_cost",25,10)):
-        scenarios[name] = scenario(name, fee=fee, slip=slip)
-    scenarios["top2_only"] = scenario("top2_only", limit=2)
-    scenarios["reward_risk"] = scenario("reward_risk", gate="reward_risk")
-    for gate in ("relative_strength", "non_defensive"):
-        scenarios[gate] = (scenario(gate, gate=gate) if research_index is not None else
-                           {"status": "unavailable", "reason": "no trusted exact benchmark warmup"})
-    return {"kind": "portfolio_experiments_v21", "market": market,
+    if entry_study:
+        for gate in ENTRY_GATES:
+            scenarios[gate] = scenario(gate, gate=gate)
+    else:
+        for name, fee, slip in (("zero_cost",0,0),("lower_cost",5,5),("higher_cost",25,10)):
+            scenarios[name] = scenario(name, fee=fee, slip=slip)
+        scenarios["top2_only"] = scenario("top2_only", limit=2)
+        scenarios["reward_risk"] = scenario("reward_risk", gate="reward_risk")
+        for gate in ("relative_strength", "non_defensive"):
+            scenarios[gate] = (scenario(gate, gate=gate) if research_index is not None else
+                               {"status": "unavailable", "reason": "no trusted exact benchmark warmup"})
+    return {"kind": "portfolio_entry_experiments_v21" if entry_study else "portfolio_experiments_v21", "market": market,
             "start": str(sessions[0]), "end": str(sessions[-1]),
             "baseline": baseline, "scenarios": scenarios,
             "benchmark_history": history_meta,
@@ -204,8 +211,11 @@ def main():
     p.add_argument("--start", type=date.fromisoformat)
     p.add_argument("--end", type=date.fromisoformat)
     p.add_argument("--benchmark-csv-dir")
+    p.add_argument("--entry-study", action="store_true", help="Run fixed entry hypotheses only")
     p.add_argument("--output", required=True)
     a = p.parse_args()
+    if a.input and a.entry_study:
+        p.error("--entry-study requires a market interval, not a saved attribution report")
     if a.input:
         report = json.loads(Path(a.input).read_text(encoding="utf-8"))
         out = {"kind": "portfolio_attribution_v21", "market": report["market"],
@@ -216,7 +226,7 @@ def main():
         sessions = calendar(a.market, a.start, a.end)
         history_sessions = calendar(a.market, a.start-timedelta(days=120), a.end)
         out = run(a.market, download_frames(a.market, a.start, a.end), sessions,
-                  history_sessions, a.benchmark_csv_dir, capital=100000., fraction=.1,
+                  history_sessions, a.benchmark_csv_dir, entry_study=a.entry_study, capital=100000., fraction=.1,
                   max_positions=5, hold=5, stop_atr=2, fee_bps=15., slippage_bps=5.)
     path = Path(a.output)
     if a.input and path.resolve() == Path(a.input).resolve():

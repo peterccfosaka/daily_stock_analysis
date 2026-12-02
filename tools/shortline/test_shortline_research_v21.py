@@ -89,5 +89,24 @@ class ResearchTests(unittest.TestCase):
         self.assertAlmostEqual(x["by_strategy"]["x"]["modeled_costs"], x["modeled_costs"])
         self.assertIn("unknown", r["baseline"]["by_strategy_regime"]["x"])
 
+    def test_entry_study_uses_same_signals_and_costs(self):
+        def resolver(m,index,days,csv):
+            return frame([100]*60).loc[days], {"status":"proxy","provider":"fixture"}
+        calls = []
+        def scanner(m,codes,n,now,download,**kwargs):
+            calls.append(now.date())
+            return {"valid_data_count":1,"candidates":[{"symbol":"AAPL","bar_date":str(now.date()),
+                     "signal":"qualified","strategy":"x","atr_pct":4,
+                     "macd_histogram_adjusted":1,"rsi14":55}]}
+        r = run("us",{"AAPL":frame([100]*60)},D[50:],D,resolver=resolver,scanner=scanner,
+                hold=1,fee_bps=15,slippage_bps=5,entry_study=True)
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertEqual(r["kind"],"portfolio_entry_experiments_v21")
+        self.assertEqual(set(r["scenarios"]),{"entry_atr_cap","entry_momentum","entry_rsi_band"})
+        self.assertGreater(r["baseline"]["metrics"]["trades"],0)
+        self.assertEqual(r["scenarios"]["entry_atr_cap"]["metrics"]["trades"],0)
+        self.assertEqual(r["scenarios"]["entry_momentum"]["metrics"],r["baseline"]["metrics"])
+        self.assertEqual(r["scenarios"]["entry_rsi_band"]["metrics"],r["baseline"]["metrics"])
+
 if __name__ == "__main__":
     unittest.main()
