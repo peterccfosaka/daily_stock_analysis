@@ -495,3 +495,37 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
             raise api_error(409, "pilot_duplicate", "Stock analysis already queued.")
         _pilot_analysis = accepted[0].task_id
         return {"task_id": _pilot_analysis, "stock_code": code}
+
+@router.get("/pilot/research")
+def pilot_research(market: Literal["hk", "us"] = "hk",
+                   config: Config = Depends(get_config_dep)):
+    """Saved research only; no scan, provider calls, trade or promotion."""
+    from datetime import datetime, timezone
+    from src.shortline_research_view import dashboard, read_json, fields, METRICS
+    from tools.shortline.shortline_holdout_v21 import protocol, assess, START, FIRST_RUN
+
+    _ensure_screening_enabled(config)
+    root = Path(__file__).resolve().parents[3] / "reports"
+    result = dashboard(root, market)
+    today = datetime.now(timezone.utc).date()
+    frozen = protocol()
+    holdout = {"protocol": frozen, "status": "not_started" if today < START else
+               "observing" if today < FIRST_RUN else "awaiting_report",
+               "assessment": None, "live_approved": False}
+    if today >= FIRST_RUN:
+        try:
+            saved = read_json(root, f"{market}_holdout_v21.json")
+            if saved["protocol"] != frozen:
+                raise ValueError("protocol mismatch")
+            a = assess(saved["research"], market)
+            holdout.update(status=a["status"], assessment={
+                "candidate": a["candidate"], "data_issues": a["data_issues"],
+                "failed_thresholds": a["failed_thresholds"],
+                "baseline_metrics": fields(a["baseline_metrics"], METRICS),
+                "candidate_metrics": fields(a["candidate_metrics"], METRICS)})
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError, OSError, AttributeError, OverflowError):
+            holdout["status"] = "invalid_report"
+    result["holdout"] = holdout
+    return result
