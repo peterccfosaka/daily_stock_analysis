@@ -108,5 +108,24 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(r["scenarios"]["entry_momentum"]["metrics"],r["baseline"]["metrics"])
         self.assertEqual(r["scenarios"]["entry_rsi_band"]["metrics"],r["baseline"]["metrics"])
 
+    def test_exit_study_reuses_candidates(self):
+        f = frame([100]*60)
+        f["High"], f["Low"] = 100, 100
+        calls = []
+        def scanner(m,codes,n,now,download,**kwargs):
+            calls.append(now.date())
+            return {"valid_data_count":1,"candidates":[{"symbol":"AAPL","bar_date":str(now.date()),
+                     "signal":"qualified","strategy":"x","atr14_raw":2}]}
+        def resolver(m,index,days,csv):
+            return f.loc[days], {"status":"proxy","provider":"fixture"}
+        r = run("us",{"AAPL":f},D[50:],D,resolver=resolver,scanner=scanner,
+                hold=2,stop_atr=2,fee_bps=15,slippage_bps=5,exit_study=True)
+        self.assertEqual(len(calls),len(set(calls)))
+        self.assertEqual(r["kind"],"portfolio_exit_experiments_v21")
+        self.assertGreater(r["baseline"]["metrics"]["trades"],0)
+        self.assertEqual(set(r["scenarios"]),{"take_profit_2atr","trail_close_2atr","breakeven_1atr"})
+        for scenario in r["scenarios"].values():
+            self.assertEqual(scenario["metrics"],r["baseline"]["metrics"])
+
 if __name__ == "__main__":
     unittest.main()

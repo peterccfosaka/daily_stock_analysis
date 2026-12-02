@@ -74,6 +74,41 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(r["trades"][0]["exit_reason"], "intraday_stop")
         self.assertAlmostEqual(r["metrics"]["terminal_return"], -.1)
 
+    def test_exit_target_and_ambiguous_bar(self):
+        f = frame([100]*5)
+        f["High"], f["Low"] = 100, 100
+        f.loc[D[1], "High"] = 112
+        def signals(day):
+            return [{"symbol":"A","strategy":"x","atr_adjusted":5}] if day == D[0] else []
+        def run():
+            return simulate(D, {"A":f}, signals, hold=3, capital=1000, fraction=1,
+                            fee_bps=0, slippage_bps=0, stop_atr=2, exit_mode="take_profit_2atr")
+        self.assertEqual(run()["trades"][0]["exit_reason"], "intraday_target")
+        self.assertAlmostEqual(run()["metrics"]["terminal_return"], .1)
+        f.loc[D[1], "Low"] = 89
+        self.assertEqual(run()["trades"][0]["exit_reason"], "intraday_stop")
+        self.assertAlmostEqual(run()["metrics"]["terminal_return"], -.1)
+
+    def test_exit_updates_next_session(self):
+        f = frame([100,110,101,101,101])
+        f.loc[D[1], "Open"] = 100
+        f["High"] = f[["Open","Close"]].max(axis=1)
+        f["Low"] = f[["Open","Close"]].min(axis=1)
+        f.loc[D[1], "Low"] = 95
+        f.loc[D[2], "Low"] = 99
+        def signals(day):
+            return [{"symbol":"A","strategy":"x","atr_adjusted":5}] if day == D[0] else []
+        for mode in ("trail_close_2atr","breakeven_1atr"):
+            r = simulate(D, {"A":f}, signals, hold=3, capital=1000, fraction=1,
+                         fee_bps=0, slippage_bps=0, stop_atr=2, exit_mode=mode)
+            self.assertEqual(r["trades"][0]["exit_date"],str(D[2]))
+            self.assertEqual(r["trades"][0]["exit_reason"],"intraday_stop")
+            self.assertAlmostEqual(r["metrics"]["terminal_return"],0)
+
+    def test_exit_rejects_wrong_baseline(self):
+        with self.assertRaises(ValueError):
+            simulate(D, {}, lambda day: [], exit_mode="trail_close_2atr")
+
     def test_signal_history_and_low_coverage(self):
         def scanner(market, codes, limit, now, download, **kwargs):
             data = download(codes)

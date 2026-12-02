@@ -14,6 +14,7 @@ from shortline_portfolio_v21 import study, calendar, download_frames
 from shortline_signal_study import normalize, adjusted_price
 from hk_us_pullback import symbol, completed_cutoff
 from shortline_entry_v21 import ENTRY_GATES, entry_allowed
+from shortline_exit_v21 import EXIT_MODES
 
 
 def attribution(report):
@@ -109,7 +110,9 @@ def allowed(row, relative, regime, gate):
 
 
 def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resolve, scanner=None,
-        entry_study=False, **settings):
+        entry_study=False, exit_study=False, **settings):
+    if entry_study and exit_study:
+        raise ValueError("choose one research study")
     from hk_us_pullback import scan
     scanner = scanner or scan
     frames = {symbol(k, market): normalize(v) for k,v in frames.items()}
@@ -135,7 +138,7 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
         f, meta = benchmarks[index]
         return f, dict(meta)
     cache = {}
-    def scenario(name, gate="baseline", fee=None, slip=None, limit=5):
+    def scenario(name, gate="baseline", fee=None, slip=None, limit=5, exit_mode=None):
         counts = defaultdict(int)
         def wrapped(m, codes, n, now, download, **kwargs):
             day = now.date()
@@ -156,6 +159,8 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
                     counts["filtered"] += 1
             return {**result, "candidates": rows[:limit]}
         options = dict(settings)
+        if exit_mode is not None:
+            options["exit_mode"] = exit_mode
         if fee is not None:
             options["fee_bps"] = fee
         if slip is not None:
@@ -180,7 +185,10 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
     baseline = scenario("baseline")
     scenarios = {}
     # Fixed in advance, not optimized on this data.
-    if entry_study:
+    if exit_study:
+        for mode in EXIT_MODES:
+            scenarios[mode] = scenario(mode, exit_mode=mode)
+    elif entry_study:
         for gate in ENTRY_GATES:
             scenarios[gate] = scenario(gate, gate=gate)
     else:
@@ -191,7 +199,8 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
         for gate in ("relative_strength", "non_defensive"):
             scenarios[gate] = (scenario(gate, gate=gate) if research_index is not None else
                                {"status": "unavailable", "reason": "no trusted exact benchmark warmup"})
-    return {"kind": "portfolio_entry_experiments_v21" if entry_study else "portfolio_experiments_v21", "market": market,
+    return {"kind": ("portfolio_exit_experiments_v21" if exit_study else
+                     "portfolio_entry_experiments_v21" if entry_study else "portfolio_experiments_v21"), "market": market,
             "start": str(sessions[0]), "end": str(sessions[-1]),
             "baseline": baseline, "scenarios": scenarios,
             "benchmark_history": history_meta,
@@ -201,7 +210,10 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
                             "cost cases resimulate capital and sizing, not simple cost addbacks",
                             "relative strength is 20-session adjusted stock return minus index price return",
                             "regime uses exact past 50 sessions; reward/risk is illustrative, not probability",
-                            "no automated live policy change or best-scenario selection"]}
+                            "no automated live policy change or best-scenario selection"] +
+                           (["exit modes keep same five-session signal window and baseline entries; realized positions can differ",
+                             "daily OHLC: open first, stop first on ambiguous same-day touches; target gaps fill at target",
+                             "trailing and gross-entry stop updates are effective next session; fees still apply"] if exit_study else [])}
 
 
 def main():
@@ -211,11 +223,16 @@ def main():
     p.add_argument("--start", type=date.fromisoformat)
     p.add_argument("--end", type=date.fromisoformat)
     p.add_argument("--benchmark-csv-dir")
-    p.add_argument("--entry-study", action="store_true", help="Run fixed entry hypotheses only")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--entry-study", action="store_true", help="Run fixed entry hypotheses only")
+    modes.add_argument("--exit-study", action="store_true", help="Run fixed exit hypotheses only")
     p.add_argument("--output", required=True)
     a = p.parse_args()
-    if a.input and a.entry_study:
-        p.error("--entry-study requires a market interval, not a saved attribution report")
+    path = Path(a.output)
+    if path.exists():
+        p.error("choose a new output filename; existing reports are preserved")
+    if a.input and (a.entry_study or a.exit_study):
+        p.error("study mode requires a market interval, not a saved attribution report")
     if a.input:
         report = json.loads(Path(a.input).read_text(encoding="utf-8"))
         out = {"kind": "portfolio_attribution_v21", "market": report["market"],
@@ -226,7 +243,8 @@ def main():
         sessions = calendar(a.market, a.start, a.end)
         history_sessions = calendar(a.market, a.start-timedelta(days=120), a.end)
         out = run(a.market, download_frames(a.market, a.start, a.end), sessions,
-                  history_sessions, a.benchmark_csv_dir, entry_study=a.entry_study, capital=100000., fraction=.1,
+                  history_sessions, a.benchmark_csv_dir, entry_study=a.entry_study,
+                  exit_study=a.exit_study, capital=100000., fraction=.1,
                   max_positions=5, hold=5, stop_atr=2, fee_bps=15., slippage_bps=5.)
     path = Path(a.output)
     if a.input and path.resolve() == Path(a.input).resolve():
@@ -234,7 +252,8 @@ def main():
     if path.exists():
         p.error("choose a new output filename; existing reports are preserved")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(out, indent=2, allow_nan=False)+"\n", encoding="utf-8")
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(out, indent=2, allow_nan=False)+"\n")
     print(json.dumps(out, indent=2, allow_nan=False))
 
 

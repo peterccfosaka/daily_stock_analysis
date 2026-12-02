@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from shortline_benchmark_sources import INDEXES, resolve
 from shortline_signal_study import normalize, adjusted_price, MODES
+from shortline_exit_v21 import EXIT_MODES, exit_fill, next_stop
 from hk_us_pullback import POOLS, TZ, scan, symbol, completed_cutoff
 
 
@@ -32,7 +33,8 @@ def metrics(initial, navs, pnls):
 
 
 def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
-             max_positions=5, hold=5, fee_bps=15., slippage_bps=5., stop_atr=None):
+             max_positions=5, hold=5, fee_bps=15., slippage_bps=5., stop_atr=None,
+             exit_mode=None):
     days = list(sessions)
     if days != sorted(set(days)) or not days or not all(math.isfinite(x) for x in
         (capital, fraction, fee_bps, slippage_bps)) or not (capital > 0 and 0 < fraction <= 1
@@ -41,6 +43,8 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
         raise ValueError("invalid calendar or parameters")
     if stop_atr is not None and (not math.isfinite(stop_atr) or not .5 <= stop_atr <= 5):
         raise ValueError("invalid stop ATR")
+    if exit_mode is not None and (exit_mode not in EXIT_MODES or stop_atr != 2):
+        raise ValueError("exit research requires fixed 2 ATR baseline stop")
     fee, slip = fee_bps/10000, slippage_bps/10000
     cash, active, pending, ledger, trades, skips = capital, {}, [], [], [], {}
     realized = costs = 0.
@@ -81,7 +85,9 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
             cash -= amount
             active[ticker] = {"units": units, "cost": amount, "entry_date": str(day),
                               "strategy": row["strategy"], "exit_i": i+hold-1, "stop": stop,
-                              "entry_cost": entry_cost}
+                              "entry_cost": entry_cost, "entry_price": op,
+                              "atr": row.get("atr_adjusted"),
+                              "target": op+2*atr if exit_mode == "take_profit_2atr" else None}
         holdings = []
         for ticker, pos in list(active.items()):
             mark = get(ticker, day, "Close")
@@ -94,10 +100,11 @@ def simulate(sessions, frames, signal_fn, capital=100000., fraction=.1,
                 op, hi, lo = (get(ticker, day, k) for k in ("Open", "High", "Low"))
                 if any(v is None for v in (op, hi, lo)) or not lo <= min(op, mark) <= max(op, mark) <= hi:
                     raise ValueError(f"invalid held OHLC {ticker} {day}; backtest invalid")
-                if op <= pos["stop"]:
-                    exit_price, reason = op, "gap_stop"
-                elif lo <= pos["stop"]:
-                    exit_price, reason = pos["stop"], "intraday_stop"
+                price, exit_reason = exit_fill(op, hi, lo, pos["stop"], pos["target"])
+                if exit_reason is not None:
+                    exit_price, reason = price, exit_reason
+                elif exit_mode is not None and reason is None:
+                    pos["stop"] = next_stop(exit_mode, pos["stop"], pos["entry_price"], pos["atr"], mark)
             if reason is not None:
                 fill = exit_price*(1-slip)
                 proceeds = units*fill*(1-fee)
