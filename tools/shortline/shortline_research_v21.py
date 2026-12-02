@@ -7,7 +7,7 @@ import math
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
-from statistics import mean
+from statistics import mean, stdev
 
 from shortline_benchmark_sources import INDEXES, resolve
 from shortline_portfolio_v21 import study, calendar, download_frames
@@ -94,6 +94,45 @@ def market_features(stock, benchmark, sessions, day):
     return values[-1]/values[0]-last/closes[-21], regime
 
 
+REGIME_GATES = ("regime_pair", "regime_pair_volcap")
+REGIME_STRATEGIES = {
+    "bullish": frozenset(("shrink_pullback_pilot", "volume_breakout_pilot")),
+    "mixed": frozenset(("trend_recovery_pilot",)),
+    "defensive": frozenset(),
+    "unknown": frozenset(),
+}
+MARKET_VOL_CAP = .30  # predeclared research hypothesis, not calibrated
+
+
+def market_volatility(benchmark, sessions, day):
+    """Annualized sample volatility from exactly 20 completed daily returns."""
+    prior = [d for d in sessions if d <= day]
+    if benchmark is None or len(prior) < 21 or prior[-1] != day:
+        return None
+    try:
+        closes = [float(benchmark.loc[d, "Close"]) for d in prior[-21:]]
+        if not all(math.isfinite(x) and x > 0 for x in closes):
+            return None
+        returns = [b/a-1 for a,b in zip(closes, closes[1:])]
+        if not all(math.isfinite(x) for x in returns):
+            return None
+        result = stdev(returns)*math.sqrt(252)
+        return result if math.isfinite(result) else None
+    except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
+def regime_allowed(row, regime, volatility, gate):
+    if gate not in REGIME_GATES:
+        raise ValueError("unknown regime gate")
+    if row.get("strategy") not in REGIME_STRATEGIES.get(regime, ()):
+        return False
+    if gate == "regime_pair_volcap":
+        return (isinstance(volatility, (int, float)) and
+                math.isfinite(volatility) and 0 <= volatility < MARKET_VOL_CAP)
+    return True
+
+
 def allowed(row, relative, regime, gate):
     if gate in ENTRY_GATES:
         return entry_allowed(row, gate)
@@ -110,8 +149,8 @@ def allowed(row, relative, regime, gate):
 
 
 def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resolve, scanner=None,
-        entry_study=False, exit_study=False, **settings):
-    if entry_study and exit_study:
+        entry_study=False, exit_study=False, regime_study=False, **settings):
+    if sum((entry_study, exit_study, regime_study)) > 1:
         raise ValueError("choose one research study")
     from hk_us_pullback import scan
     scanner = scanner or scan
@@ -150,10 +189,18 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
                 if row.get("signal") != "qualified" or row.get("bar_date") != str(day):
                     continue
                 rel, regime = (None, "unknown")
-                if gate in ("relative_strength", "non_defensive") and research_index is not None:
+                if gate in ("relative_strength", "non_defensive", *REGIME_GATES) and research_index is not None:
                     rel, regime = market_features(frames[row["symbol"]], research_index, history_sessions, day)
                 counts["considered"] += 1
-                if allowed(row, rel, regime, gate):
+                if gate in REGIME_GATES:
+                    volatility = market_volatility(research_index, history_sessions, day)
+                    counts["regime:"+regime] += 1
+                    permitted = regime_allowed(row, regime, volatility, gate)
+                    if not permitted:
+                        counts["filtered:"+regime] += 1
+                else:
+                    permitted = allowed(row, rel, regime, gate)
+                if permitted:
                     rows.append(dict(row))
                 else:
                     counts["filtered"] += 1
@@ -185,7 +232,14 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
     baseline = scenario("baseline")
     scenarios = {}
     # Fixed in advance, not optimized on this data.
-    if exit_study:
+    if regime_study:
+        for name, gate, mode in (("regime_pair", "regime_pair", None),
+                                 ("regime_pair_volcap", "regime_pair_volcap", None),
+                                 ("regime_pair_take_profit", "regime_pair", "take_profit_2atr")):
+            scenarios[name] = (scenario(name, gate=gate, exit_mode=mode)
+                               if research_index is not None else
+                               {"status": "unavailable", "reason": "no trusted exact benchmark warmup"})
+    elif exit_study:
         for mode in EXIT_MODES:
             scenarios[mode] = scenario(mode, exit_mode=mode)
     elif entry_study:
@@ -199,10 +253,13 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
         for gate in ("relative_strength", "non_defensive"):
             scenarios[gate] = (scenario(gate, gate=gate) if research_index is not None else
                                {"status": "unavailable", "reason": "no trusted exact benchmark warmup"})
-    return {"kind": ("portfolio_exit_experiments_v21" if exit_study else
+    return {"kind": ("portfolio_regime_experiments_v21" if regime_study else
+                     "portfolio_exit_experiments_v21" if exit_study else
                      "portfolio_entry_experiments_v21" if entry_study else "portfolio_experiments_v21"), "market": market,
             "start": str(sessions[0]), "end": str(sessions[-1]),
             "baseline": baseline, "scenarios": scenarios,
+            **({"regime_policy": {k: sorted(v) for k,v in REGIME_STRATEGIES.items()},
+                "market_vol_cap": MARKET_VOL_CAP} if regime_study else {}),
             "benchmark_history": history_meta,
             "benchmarks": {k: v[1] for k,v in benchmarks.items()},
             "limitations": ["same historical interval, not independent holdout",
@@ -213,7 +270,11 @@ def run(market, frames, sessions, history_sessions, csv_dir=None, resolver=resol
                             "no automated live policy change or best-scenario selection"] +
                            (["exit modes keep same five-session signal window and baseline entries; realized positions can differ",
                              "daily OHLC: open first, stop first on ambiguous same-day touches; target gaps fill at target",
-                             "trailing and gross-entry stop updates are effective next session; fees still apply"] if exit_study else [])}
+                             "trailing and gross-entry stop updates are effective next session; fees still apply"] if exit_study or regime_study else []) +
+                           (["regime pairing is fixed research only; defensive or unknown admits no new signals",
+                             "volatility cap uses 20 index returns through signal close, annualized at 252 sessions",
+                             "gates do not liquidate existing positions; no candidate refill; no automatic promotion",
+                             "take-profit scenario changes realized exits and therefore future capacity"] if regime_study else [])}
 
 
 def main():
@@ -226,12 +287,13 @@ def main():
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--entry-study", action="store_true", help="Run fixed entry hypotheses only")
     modes.add_argument("--exit-study", action="store_true", help="Run fixed exit hypotheses only")
+    modes.add_argument("--regime-study", action="store_true", help="Run fixed market-regime hypotheses only")
     p.add_argument("--output", required=True)
     a = p.parse_args()
     path = Path(a.output)
     if path.exists():
         p.error("choose a new output filename; existing reports are preserved")
-    if a.input and (a.entry_study or a.exit_study):
+    if a.input and (a.entry_study or a.exit_study or a.regime_study):
         p.error("study mode requires a market interval, not a saved attribution report")
     if a.input:
         report = json.loads(Path(a.input).read_text(encoding="utf-8"))
@@ -244,7 +306,7 @@ def main():
         history_sessions = calendar(a.market, a.start-timedelta(days=120), a.end)
         out = run(a.market, download_frames(a.market, a.start, a.end), sessions,
                   history_sessions, a.benchmark_csv_dir, entry_study=a.entry_study,
-                  exit_study=a.exit_study, capital=100000., fraction=.1,
+                  exit_study=a.exit_study, regime_study=a.regime_study, capital=100000., fraction=.1,
                   max_positions=5, hold=5, stop_atr=2, fee_bps=15., slippage_bps=5.)
     path = Path(a.output)
     if a.input and path.resolve() == Path(a.input).resolve():
