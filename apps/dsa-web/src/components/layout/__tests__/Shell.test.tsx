@@ -73,6 +73,11 @@ describe('Shell', () => {
     expect(await screen.findByRole('menu', { name: '主题模式' })).toBeInTheDocument();
   });
 
+  it('places screening controls in normal flow without restricting horizontal gestures', () => {
+    render(<MemoryRouter initialEntries={['/screening']}><ThemeProvider><Shell><div>research content</div></Shell></ThemeProvider></MemoryRouter>);
+    expect(screen.getByTestId('shell-toolbar')).not.toHaveClass('fixed');
+    expect(screen.getByRole('main')).toHaveClass('touch-auto');
+  });
   it('hides the desktop update entry outside Electron runtime', () => {
     render(
       <MemoryRouter initialEntries={['/chat']}>
