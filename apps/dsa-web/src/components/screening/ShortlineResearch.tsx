@@ -57,6 +57,23 @@ const groups = [
   {id:'cost',zh:'成本及壓力',en:'Cost and stress',keys:['cost_stress','cost_diagnostic']},
   {id:'quality',zh:'數據品質',en:'Data quality',keys:['quality','overlay']},
 ];
+const researchNotes: Record<string,string> = {
+  'positive net return and improvement over baseline':'淨回報須為正數，並優於原有基準。',
+  'both market benchmarks must be exact and not user CSV':'兩個市場基準均須為原指數，不接受使用者 CSV 作驗收基準。',
+  'fixed candidate per market; no winner selection on holdout':'每個市場的候選策略已鎖定，不得以獨立驗證結果挑選勝出策略。',
+  'insufficient trades or coverage is inconclusive':'交易次數或數據覆蓋率不足，結果未能定論。',
+  'no live promotion; cost stress and benchmark excess need separate review':'不得自動提升為正式策略；成本壓力及超額回報須另行審查。',
+  'current frozen universe, revised vendor histories and assumed fills remain limitations':'固定股票池、供應商修訂歷史數據及模擬成交假設仍是限制。',
+  'same historical interval, not independent holdout':'使用相同歷史區間，並非獨立樣本驗證。',
+  'no automated live policy change or best-scenario selection':'不自動改動正式策略或選取最佳情境。',
+  'candidate only; no changes to original prices, ATR or policy':'僅修復候選，不更改原有價格、ATR 或策略。',
+  'current downloads not original point-in-time snapshots':'目前下載的資料並非原始時點快照。',
+  'provider consensus is evidence, not official exchange verification':'數據來源一致僅屬佐證，並非交易所官方核實。',
+  'all available valid sources must agree; unresolved bars remain quarantined':'所有可用且有效的來源須一致；未解決價格仍被隔離。',
+};
+function ResearchNote({value,zh}:{value:string;zh:boolean}) {
+  return zh && researchNotes[value] ? <span title={value}>{researchNotes[value]}</span> : <span>{value}</span>;
+}
 function reportLabel(id:string,zh:boolean) { return zh ? reportNames[id] || id : id.replaceAll('_',' '); }
 function statusLabel(value:string|null|undefined,zh:boolean) { return value ? (zh ? states[value] || value : value) : '—'; }
 function rowLabel(name:string,zh:boolean) {
@@ -129,7 +146,7 @@ function ReportPanel({ id, report, zh }: { id: string; report: Report; zh: boole
     <p className="break-all text-xs opacity-75">{report.filename} {d?.start && d.end ? ' · ' + d.start + ' — ' + d.end : ''}</p>
     {!d ? <p className="text-sm">{zh ? '報告未建立或不可讀，並非零回報。' : 'Report missing or invalid; not a zero return.'}</p> : <>
       {d.metrics && <><div className="my-3 grid grid-cols-2 gap-2 md:grid-cols-4">{metricKeys.map(k => <div className="rounded-lg border border-border p-2" key={k}><div className="text-xs">{zh ? metricNames[k] : k.replaceAll('_', ' ')}</div><strong className="tabular-nums">{fmt(d.metrics?.[k], k)}</strong></div>)}</div><p>{zh ? '模擬交易成本' : 'Modeled transaction costs'}: {fmt(d.modeled_costs)}</p></>}
-      {rows?.length ? <><div className="my-3 grid grid-cols-1 gap-2 xl:grid-cols-2"><Curve rows={rows} field="nav" caption={zh ? '每日 NAV（市場貨幣）' : 'Daily NAV (market currency)'}/><Curve rows={rows} field="drawdown" caption={zh ? '每日回撤' : 'Daily drawdown'}/><Curve rows={rows} field="market_value" caption={zh ? '每日持倉市值' : 'Daily position value'}/></div><p className="text-sm">{zh ? '最後交易日現金' : 'Last session cash'}: {fmt(rows.at(-1)?.cash)} · {zh ? '低於 80% 覆蓋日數' : 'Days below 80% coverage'}: {fmt(d.coverage_days_below_80pct)}</p>
+      {rows?.length ? <><div className="my-3 grid grid-cols-1 gap-2 lg:grid-cols-2"><Curve rows={rows} field="nav" caption={zh ? '每日 NAV（市場貨幣）' : 'Daily NAV (market currency)'}/><Curve rows={rows} field="drawdown" caption={zh ? '每日回撤' : 'Daily drawdown'}/><Curve rows={rows} field="market_value" caption={zh ? '每日持倉市值' : 'Daily position value'}/></div><p className="text-sm">{zh ? '最後交易日現金' : 'Last session cash'}: {fmt(rows.at(-1)?.cash)} · {zh ? '低於 80% 覆蓋日數' : 'Days below 80% coverage'}: {fmt(d.coverage_days_below_80pct)}</p>
       <details><summary className="min-h-11 cursor-pointer">{zh ? '每日帳簿' : 'Daily ledger'} ({rows.length})</summary><div className="max-h-80 overflow-auto"><MetricTable zh={zh} keys={['nav','cash','market_value','max_drawdown']} rows={Object.fromEntries(rows.map(r => [r.date, {nav:r.nav,cash:r.cash,market_value:r.market_value,max_drawdown:r.drawdown}]))}/></div></details></> : null}
       {d.benchmarks && <div className="my-3 space-y-2"><h4 className="font-semibold">{zh ? '市場基準（價格回報，不含股息）' : 'Market benchmarks (price return, no dividends)'}</h4>{Object.entries(d.benchmarks).map(([k,b]) => <div className="rounded border border-border p-2 text-sm" key={k}><p>{k} · {statusLabel(b.status,zh)} · {b.provider || '—'} · {b.symbol || '—'}</p><p>{zh ? '指數回報' : 'Benchmark return'} {fmt(b.metrics.terminal_return,'terminal_return')} · {zh ? '相對回報' : 'Excess return'} {fmt(b.excess_terminal_return,'terminal_return')}</p></div>)}</div>}
       {d.scenarios && <><MetricTable zh={zh} keys={[...metricKeys,'modeled_costs','average_exposure']} rows={Object.fromEntries(Object.entries(d.scenarios).map(([k,v]) => [k+' · '+(v.status || '—'),{...v.metrics,modeled_costs:v.modeled_costs??null,average_exposure:v.average_exposure??null}]))}/><p className="text-xs">{zh ? '零交易代表未入市，不代表通過盈利驗證。' : 'Zero trades means no entry, not a profitability pass.'}</p></>}
@@ -139,7 +156,8 @@ function ReportPanel({ id, report, zh }: { id: string; report: Report; zh: boole
       {d.candidate_count != null && <p className="my-2">{zh ? '修復候選' : 'Repair candidates'}: {d.candidate_count} · {zh ? '仍隔離' : 'Quarantined'}: {d.unresolved_count ?? '—'}</p>}
       {d.records?.map(r => <article key={r.symbol+r.date} className="my-2 rounded border border-border p-2 text-sm"><strong>{r.symbol} · {r.date} · {statusLabel(r.status,zh)}</strong><p>{r.reason}</p>{Object.entries(r.sources).map(([k,v]) => <p key={k}>{k}: {v}</p>)}</article>)}
       {d.atr_recheck?.map(r => <p className="text-sm" key={r.symbol+r.signal_date}>{r.symbol} · {r.signal_date} · ATR {r.atr_recovered ? (zh?'已恢復（研究）':'recovered (research)') : statusLabel('unresolved',zh)}</p>)}
-      {!!d.limitations?.length && <details className="mt-3 text-xs"><summary className="min-h-11 cursor-pointer">{zh ? '研究限制' : 'Limitations'}</summary><ul className="list-disc space-y-1 pl-5">{d.limitations.map((s,i) => <li key={i}>{s}</li>)}</ul></details>}
+      {!!d.limitations?.length && <details className="mt-3 text-xs"><summary className="min-h-11 cursor-pointer">{zh ? '研究限制' : 'Limitations'}</summary><ul className="list-disc space-y-1 pl-5">{d.limitations.map((s,i) => <li key={i}><ResearchNote value={s} zh={zh}/></li>)}</ul></details>}
+      <a className="mt-3 inline-flex min-h-11 items-center text-sm underline underline-offset-4" href="#research-navigation" onClick={e=>{const el=document.getElementById('research-navigation');if(el){e.preventDefault();el.scrollIntoView({block:'start'});}}}>{zh?'返回研究報告導航':'Back to report navigation'}</a>
     </>}
   </details>;
 }
@@ -181,7 +199,7 @@ export default function ShortlineResearch() {
         <p>{zh?'原指數與替代指數須分開理解；修復候選仍屬研究資料。':'Exact benchmarks and proxies are distinct; repair candidates remain research data.'}</p>
         {Object.entries(response.reports).filter(([,r])=>r.state!=='available'||r.data?.status==='partial_data').map(([id,r])=><p key={id}>{reportLabel(id,zh)}: {statusLabel(r.state,zh)}{r.data?.status?' / '+statusLabel(r.data.status,zh):''}</p>)}
       </aside>
-      <nav aria-label={zh?'研究報告分類':'Research report categories'} className="space-y-2 rounded-xl border border-border p-3">
+      <nav id="research-navigation" aria-label={zh?'研究報告分類':'Research report categories'} className="space-y-2 rounded-xl border border-border p-3">
         <div className="flex flex-wrap gap-2">
           {[{id:'all',zh:'全部',en:'All reports',keys:[]},...groups.filter(g=>g.keys.some(k=>k in response.reports)),{id:'holdout',zh:'獨立驗證',en:'Holdout',keys:[]}].map(g=><button type="button" key={g.id} aria-pressed={group===g.id} className={'min-h-11 rounded-lg border border-border px-3 text-sm '+(group===g.id?'bg-hover font-bold':'')} onClick={()=>setGroup(g.id)}>{zh?g.zh:g.en}</button>)}
         </div>
@@ -200,7 +218,7 @@ export default function ShortlineResearch() {
         <p className="break-all text-xs">{response.holdout.protocol.frozen_commit}</p>
         <MetricTable zh={zh} keys={Object.keys(response.holdout.protocol.thresholds)} rows={{thresholds:response.holdout.protocol.thresholds}}/>
         <p className="text-sm">{zh ? '正式策略批准：否。初步通過不等同正式批准。' : 'Live approval: No. A preliminary pass is not live approval.'}</p>
-        <ul className="list-disc space-y-1 pl-5 text-xs">{response.holdout.protocol.rules.map(r => <li key={r}>{r}</li>)}</ul>
+        <ul className="list-disc space-y-1 pl-5 text-xs">{response.holdout.protocol.rules.map(r => <li key={r}><ResearchNote value={r} zh={zh}/></li>)}</ul>
         {response.holdout.assessment && <><MetricTable zh={zh} keys={metricKeys} rows={{baseline:response.holdout.assessment.baseline_metrics,candidate:response.holdout.assessment.candidate_metrics}}/><p>{[...response.holdout.assessment.data_issues,...response.holdout.assessment.failed_thresholds].join(' · ')}</p></>}
       </article>}
     </>}
