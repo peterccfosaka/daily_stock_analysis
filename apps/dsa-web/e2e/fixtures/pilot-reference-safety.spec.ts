@@ -1,0 +1,33 @@
+import {expect,test} from '@playwright/test';
+
+for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
+ test(`pilot stale results remain read only at ${viewport.width}x${viewport.height}`,async({page})=>{
+  const writes:string[]=[];
+  const report={run_id:'stale-fixture',market:'us',mode:'auto',status:'partial_data',cutoff:'2026-12-02',created_at:1796250000,valid_data_count:59,universe_size:60,selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Stale',strategy_eligible:false,data_session_date:'2026-12-02',last_verified_analysis:{data_session_date:'2026-12-01',created_at:1796163600,candidates:[{symbol:'AAPL',score:90,bar_date:'2026-12-01'}],watchlist:[],strategy_eligible:false}};
+  await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+  await page.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(route.request().method()!=='GET')writes.push(path);
+   let json:unknown={items:[],total:0};
+   if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+   else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+   else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+   else if(path.endsWith('/pilot/history'))json=[];
+   else if(path.endsWith('/pilot/run'))json={result:report,cached:true};
+   else if(path.endsWith('/pilot/references'))json={symbol:'AAPL',exchange:'nasdaq',expected_session_date:'2026-12-02',strategy_eligible:false,references:[{source:'datacedar',status:'Stale',data_session_date:'2026-12-01',reference_price:351.19,strategy_eligible:false},{source:'yfinance_5m',status:'Provisional',data_session_date:'2026-12-02',reference_price:351.04,strategy_eligible:false}]};
+   return route.fulfill({json});
+  });
+  await page.setViewportSize(viewport);
+  await page.goto('/screening');
+  await page.getByLabel('Market',{exact:true}).selectOption('us');
+  await page.getByRole('button',{name:'Run HK/US screening'}).click();
+  await expect(page.getByText('Last verified analysis (read only)',{exact:true})).toBeVisible();
+  await expect(page.getByRole('cell',{name:'90',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Load reference prices'}).click();
+  await expect(page.getByText('DataCedar · Stale',{exact:true})).toBeVisible();
+  await expect(page.getByText('Yahoo Finance 5m · Provisional',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+  expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
+ });
+}

@@ -478,6 +478,20 @@ def pilot_status(task_id: str, config: Config = Depends(get_config_dep)):
             "error": "Scan failed; inspect server logs." if task.error else None}
 
 
+@router.get("/pilot/references")
+def pilot_references(symbol: str = Query(..., min_length=1, max_length=15),
+                     exchange: Literal["nasdaq", "nyse"] = Query(...),
+                     config: Config = Depends(get_config_dep)):
+    _ensure_screening_enabled(config)
+    from src.shortline_references import reference_quotes
+    try:
+        return reference_quotes(symbol, exchange)
+    except ValueError:
+        raise api_error(422, "pilot_reference_symbol", "Unsupported instrument.")
+    except RuntimeError:
+        raise api_error(429, "pilot_reference_limit", "Reference lookup busy or cooling down.")
+
+
 @router.get("/pilot/history")
 def pilot_history(config: Config = Depends(get_config_dep)):
     _ensure_screening_enabled(config)

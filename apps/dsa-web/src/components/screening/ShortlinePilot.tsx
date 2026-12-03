@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import apiClient from '../../api';
 import { toApiErrorMessage } from '../../api/error';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
+import PilotReferences from './PilotReferences';
 import PilotDataQuality, { type PilotQualityReport } from './PilotDataQuality';
 type Row = {symbol:string; strategy:string; score:number; raw_close:number; bar_date:string; adjusted_ma5:number; adjusted_ma10:number; adjusted_ma20:number; volume_ratio_prior20:number; daily_volatility_pct:number; unmet_conditions?:string[]; signal:string; rsi14?:number|null; macd_adjusted?:number|null; macd_signal_adjusted?:number|null; macd_histogram_adjusted?:number|null; atr14_raw?:number|null; atr_pct?:number|null; risk_reference_close?:number|null; illustrative_stop?:number|null; prior20_resistance?:number|null; reward_risk_ratio?:number|null; risk_status?:string};
 type Report = PilotQualityReport & {run_id:string; market:string; mode:string; status:string; cutoff:string; created_at:number; valid_data_count:number; universe_size:number; selected_fallback:string|null; selected_fallbacks?:string[]; pool_regime?:string; pool_coverage?:number; data_failures?:Record<string,string>; candidates:Row[]; watchlist:Row[]};
@@ -30,11 +31,11 @@ export default function ShortlinePilot(){
    }catch{if(!disposed){setError('Task status unavailable. Check history later.');setTask('')}}};
    void poll();return()=>{disposed=true;clearTimeout(timer)};
  },[task,refresh]);
- const run=async()=>{setBusy(true);setError('');setNotice('');try{
+ const run=async()=>{setBusy(true);setHistorical(true);setError('');setNotice('');try{
    const {data}=await apiClient.post(base+'/run',{market,mode,limit});
    if(data.result){setHistorical(false);setReport(data.result);setNotice('Cached result');void refresh()}else setTask(data.task_id);
  }catch(e){setError(toApiErrorMessage(e, 'Scan request failed'))}finally{setBusy(false)}};
- const eligible=!!report&&!historical&&report.data_quality_status==='Verified'&&report.strategy_eligible===true&&report.status==='complete';
+ const eligible=!!report&&!historical&&!busy&&!task&&report.market===market&&report.mode===mode&&report.data_quality_status==='Verified'&&report.strategy_eligible===true&&report.status==='complete';
  const analyze=async(row:Row)=>{if(!report||!eligible||!window.confirm('Submit one detailed analysis using your configured AI and search providers? No Telegram notification.'))return;
  setBusy(true);setError('');try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});setNotice('Analysis queued: '+data.stock_code+' — view the main analysis task list.')}catch(e){setError(toApiErrorMessage(e, 'Analysis request failed'))}finally{setBusy(false)}};
  const csv=()=>{if(!report||!eligible)return;
@@ -60,6 +61,7 @@ export default function ShortlinePilot(){
  <button disabled={busy||!!task} onClick={()=>void run()} className="rounded bg-cyan-600 px-4 py-2 text-white disabled:opacity-50">{task?'Scanning…':'Run HK/US screening'}</button></div>
  {error&&<p role="alert" className="text-red-500">{error}</p>}{notice&&<p role="status">{notice}</p>}
  {report&&<><PilotDataQuality report={report} historical={historical} zh={zh}/><p>{report.market.toUpperCase()} · {report.cutoff} · {report.status} · Data {report.valid_data_count}/{report.universe_size} · Fallback {(report.selected_fallbacks ?? (report.selected_fallback ? [report.selected_fallback] : [])).map(k=>names[k]||k).join(' → ')||'None'}</p>{report.pool_regime&&<p className="text-sm">股票池市況：{regimes[report.pool_regime]||report.pool_regime} · {report.pool_coverage!=null?`${(report.pool_coverage*100).toFixed(0)}% data coverage`:''} · heuristic, not a market index</p>}{report.data_failures&&Object.keys(report.data_failures).length>0&&<details><summary>Data unavailable ({Object.keys(report.data_failures).length})</summary>{Object.entries(report.data_failures).map(([ticker,reason])=><p key={ticker} className="text-sm">{ticker}: {reason}</p>)}</details>}<p className="text-xs">Risk scenario only: prior close reference, 2 ATR stop, prior 20-bar high as resistance; no trading instruction. Indicators do not change ranking.</p><button disabled={!eligible} onClick={csv} className="rounded border border-border p-2">Export CSV</button><div className="flex flex-wrap gap-2" role="group" aria-label="Result layout"><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='cards'} onClick={()=>setLayout('cards')}>Cards</button><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='table'} onClick={()=>setLayout('table')}>Table</button></div><h3 className="font-bold">{eligible?(zh?'合格候選股票':'Qualified candidates'):(zh?'唯讀候選紀錄':'Read-only candidate records')} ({report.candidates.length})</h3>{layout==='cards'?cards(report.candidates,eligible):table(report.candidates,eligible)}<h3 className="font-bold">Watch only — not qualified ({report.watchlist.length})</h3>{layout==='cards'?cards(report.watchlist,false):table(report.watchlist,false)}</>}
+ {market==='us'&&<PilotReferences zh={zh}/>}
  <div><h3 className="font-bold">History</h3><button onClick={()=>void refresh()} className="underline">Refresh</button><div className="space-y-2">{history.map(r=><button key={r.run_id} onClick={()=>{setHistorical(true);setReport(r)}} className="block w-full rounded border border-border p-2 text-left">{new Date(r.created_at*1000).toLocaleString()} · {r.market.toUpperCase()} · {r.mode} · {r.candidates.length} candidates · {r.status}</button>)}</div></div>
  <p className="text-xs">AI analysis: at most 3 reserved submissions per rolling 24 hours from this entry, 60 seconds apart. Failed dispatches may consume a slot. One active task per server process. Other workflows and provider limits are separate.</p>
  </section>;
