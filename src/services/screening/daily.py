@@ -39,6 +39,7 @@ from data_provider.tushare_fetcher import (
     is_tushare_permission_error,
 )
 from src.utils.rsi import wilder_rsi
+from src.services.screening.data_quality import require_complete_ohlcv
 from src.core.trading_calendar import MarketPhase, build_market_phase_context, get_market_for_stock, is_market_open
 
 _DAILY_FEATURE_DEFAULTS = {
@@ -132,6 +133,8 @@ def enrich_daily_features(
             if daily_history_is_stale(hist, code=code):
                 hist = hist.copy()
                 hist.attrs["daily_stale"] = True
+            if source == "yfinance" or hist.attrs.get("daily_source") == "yfinance":
+                require_complete_ohlcv(hist)
             features = compute_daily_features(hist)
             features["daily_source"] = str(hist.attrs.get("daily_source", ""))
             metadata = {
@@ -551,6 +554,11 @@ def _latest_daily_bar_date(hist: pd.DataFrame, *, code: str | None = None) -> pd
     """Return the latest usable close date, validating all sessions when given a code."""
     if code is not None and hist.attrs.get("daily_invalid_session"):
         return pd.NaT
+    if hist.attrs.get("daily_source") == "yfinance" or hist.attrs.get("daily_requested_source") == "yfinance":
+        try:
+            require_complete_ohlcv(hist)
+        except ValueError:
+            return pd.NaT
     date_column = next((column for column in ("date", "日期", "trade_date") if column in hist.columns), None)
     if date_column is None:
         return pd.NaT

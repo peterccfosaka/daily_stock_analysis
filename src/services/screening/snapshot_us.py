@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 
 from src.core.trading_calendar import MARKET_TIMEZONE
+from src.services.screening.data_quality import require_complete_ohlcv
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ def fetch_us_snapshot(
             if hist.empty:
                 return None
 
-            hist = hist[hist["Close"].notna()]
+            require_complete_ohlcv(hist)
             if len(hist) < 2:
                 return None
 
@@ -242,6 +243,7 @@ def fetch_daily_history_yfinance(
         hist.columns = hist.columns.droplevel("Ticker")
 
     hist = hist.tail(max(lookback_days, 30)).copy()
+    require_complete_ohlcv(hist)
     hist = hist.rename(columns={
         "Open": "开盘", "High": "最高", "Low": "最低",
         "Close": "收盘", "Volume": "成交量",
