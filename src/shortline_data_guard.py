@@ -19,6 +19,32 @@ def expected_session(market, now=None):
     return context.effective_daily_bar_date
 
 
+# Reviewed HKEX notices; exact full-session dates only. No network calls.
+_SUSPENSION_EVIDENCE = {
+    ("0017.HK", "2026-11-13"): {
+        "halt_date": "2026-11-13", "resume_date": "2026-11-16",
+        "halt_url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm",
+        "resume_url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1116/2026111600157.htm",
+        "source": "HKEX", "verified": True,
+    }
+}
+
+
+def zero_volume_record(ticker, frame):
+    """Classify zero-volume sessions without changing any input bars."""
+    days = [str(d.date()) for d in frame.index[pd.to_numeric(frame["Volume"], errors="coerce").eq(0)]]
+    if not days:
+        return None
+    evidence = [deepcopy(_SUSPENSION_EVIDENCE[(ticker, day)])
+                for day in days if (ticker, day) in _SUSPENSION_EVIDENCE]
+    confirmed = len(evidence) == len(days)
+    return {"symbol": ticker,
+            "status": "Confirmed Suspension" if confirmed else "Unverified Zero Volume",
+            "reason": "confirmed_suspension" if confirmed else "unverified_zero_volume",
+            "dates": days, "evidence": evidence, "strategy_eligible": False,
+            "data_integrity": confirmed}
+
+
 def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None, crosscheck=None):
     """Recover missing HK histories without admitting repaired prices."""
     records = audit if audit is not None else []
@@ -60,7 +86,12 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
         frames = {}
         for ticker in batch:
             try:
-                frames[ticker] = validate(data, ticker, len(batch) == 1)
+                frame = validate(data, ticker, len(batch) == 1)
+                zero = zero_volume_record(ticker, frame)
+                if zero is not None:
+                    records.append(zero)
+                    continue
+                frames[ticker] = frame
                 continue
             except (ValueError, TypeError, KeyError, OverflowError, IndexError):
                 pass
@@ -72,7 +103,12 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
             records.append(entry)
             try:
                 raw = individual(ticker)
-                frames[ticker] = validate(raw, ticker, True)
+                frame = validate(raw, ticker, True)
+                zero = zero_volume_record(ticker, frame)
+                if zero is not None:
+                    entry.update(zero)
+                    continue
+                frames[ticker] = frame
                 entry.update(status="Verified", reason="individual_retry",
                              strategy_eligible=True)
                 continue
