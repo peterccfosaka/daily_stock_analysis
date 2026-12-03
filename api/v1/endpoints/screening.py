@@ -453,6 +453,15 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
                               audit=recovery, crosscheck=compare_hk_repair_reference))
             result.update(run_id=run_id, mode=request.mode, created_at=time.time(),
                           data_recovery=recovery)
+            if request.market == "hk":
+                confirmed = {row["symbol"] for row in recovery
+                             if row.get("status") == "Confirmed Suspension"
+                             and row.get("data_integrity") is True
+                             and row.get("strategy_eligible") is False}
+                count = result["valid_data_count"]
+                total = result["universe_size"]
+                result.update(data_integrity_count=min(total, count + len(confirmed)),
+                              strategy_eligible_count=count)
             previous = None
             with closing(_pilot_db(config)) as db:
                 for (payload,) in db.execute(
