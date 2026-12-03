@@ -444,13 +444,18 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
             expected = expected_session(request.market, now)
             from src.services.screening.data_quality import compare_hk_repair_reference
             recovery = []
+            evidence_lookup = None
+            if request.market == "hk":
+                from src.services.screening.hkex_suspension import build_lookup
+                evidence_lookup = build_lookup(config.database_path)
             def individual(ticker, repair=False):
                 return yf.Ticker(ticker).history(period="3mo", interval="1d",
                     auto_adjust=False, repair=repair, prepost=False, timeout=15)
             result = scan(request.market, POOLS[request.market], request.limit, strategy=mode,
                           now=now, downloader=guarded_download(request.market, expected, yf.download,
                               individual=individual, repair=lambda ticker: individual(ticker, True),
-                              audit=recovery, crosscheck=compare_hk_repair_reference))
+                              audit=recovery, crosscheck=compare_hk_repair_reference,
+                              evidence_lookup=evidence_lookup))
             result.update(run_id=run_id, mode=request.mode, created_at=time.time(),
                           data_recovery=recovery)
             if request.market == "hk":
