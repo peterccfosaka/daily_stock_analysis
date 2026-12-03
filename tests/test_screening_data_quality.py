@@ -75,3 +75,50 @@ def test_snapshot_rejects_unavailable_calendar(monkeypatch):
     monkeypatch.setattr(snapshot_us, "get_trading_dates", lambda *args: None)
     with pytest.raises(ValueError, match="missing"):
         snapshot_us._require_completed_snapshot_sessions(bars(), date(2026, 12, 2))
+
+
+def test_datacedar_candidate_missing_key(monkeypatch):
+    from src.services.screening.data_quality import fetch_datacedar_candidate
+    monkeypatch.delenv("DATACEDAR_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="missing credential"):
+        fetch_datacedar_candidate("AAPL", "nasdaq", "2026-12-01", "2026-12-02")
+
+
+def test_datacedar_candidate_fetch_is_adjusted_and_reference_only(monkeypatch):
+    from types import SimpleNamespace
+    import requests
+    from src.services.screening import data_quality
+    monkeypatch.setenv("DATACEDAR_KEY", "dummy-test-key")
+    def get(url, **kwargs):
+        assert url.endswith("/nasdaq:AAPL/bars")
+        assert kwargs["params"]["adjustment"] == "all"
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["headers"]["Authorization"] == "Bearer dummy-test-key"
+        return SimpleNamespace(status_code=200, json=lambda: {
+            "meta": {"sid": "nasdaq:AAPL", "currency": "USD",
+                     "timezone": "America/New_York", "daily_mode": "session"},
+            "data": [{"ts_ms": int(pd.Timestamp("2026-12-02T14:00:00Z").timestamp()*1000),
+                      "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}]})
+    monkeypatch.setattr(requests, "get", get)
+    result = data_quality.fetch_datacedar_candidate("AAPL", "nasdaq", "2026-12-01", "2026-12-02")
+    assert result.iloc[0]["date"] == "2026-12-02"
+    assert result.attrs["strategy_eligible"] is False
+
+
+@pytest.mark.parametrize("expected,status", [("2026-12-02", "Provisional"), ("2026-12-03", "Stale")])
+def test_datacedar_candidate_never_promotes(monkeypatch, expected, status):
+    from src.core import trading_calendar
+    from src.services.screening.data_quality import assess_datacedar_candidate
+    data = bars().rename(columns=str.lower).rename_axis("date").reset_index()
+    data["date"] = data["date"].dt.strftime("%Y-%m-%d")
+    monkeypatch.setattr(trading_calendar, "get_trading_dates",
+                        lambda *args: pd.date_range("2026-12-01", "2026-12-02"))
+    result = assess_datacedar_candidate(data, expected)
+    assert result["status"] == status
+    assert result["strategy_eligible"] is False
+
+
+def test_datacedar_rejects_unknown_exchange(monkeypatch):
+    from src.services.screening.data_quality import fetch_datacedar_candidate
+    with pytest.raises(ValueError, match="instrument identity"):
+        fetch_datacedar_candidate("AAPL", "unknown", "2026-12-01", "2026-12-02")
