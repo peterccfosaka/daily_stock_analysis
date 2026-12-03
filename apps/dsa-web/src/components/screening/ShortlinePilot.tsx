@@ -51,11 +51,11 @@ export default function ShortlinePilot(){
  <details className="rounded border border-border p-2 text-sm"><summary className="cursor-pointer">Technical indicators / risk scenario</summary><dl className="mt-2 grid grid-cols-2 gap-2">{[['Adjusted MA5',r.adjusted_ma5],['Adjusted MA10',r.adjusted_ma10],['Adjusted MA20',r.adjusted_ma20],['MACD',r.macd_adjusted],['MACD signal',r.macd_signal_adjusted],['MACD histogram',r.macd_histogram_adjusted],['Volatility %',r.daily_volatility_pct],['ATR %',r.atr_pct],['Illustrative stop',r.illustrative_stop],['Prior high',r.prior20_resistance]].map(([label,value])=><div key={label}><dt className="text-xs opacity-80">{label}</dt><dd>{value??'—'}</dd></div>)}</dl><p className="mt-2 break-words text-xs">{r.risk_status??'Not calculated'}</p></details>
  {qualified?<button disabled={busy||!!task||!eligible} onClick={()=>void analyze(r)} className="min-h-11 w-full rounded border border-border p-2 font-medium">AI analysis · {r.symbol}</button>:<p className="break-words text-sm">Unmet: {r.unmet_conditions?.join(', ')||'—'}</p>}
  </article>)}</div>;
- return <section className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4">
+ return <section aria-label={zh?'港美股短線選股':'HK/US pilot'} className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4">
  <h2 className="text-lg font-bold">港美股短線選股 · HK/US V2.1 Pilot</h2>
  <p className="text-sm">Completed daily bars · curated pool (60 per market) · no AI calls during screening. Scores are not probabilities.</p>
  <div className="flex flex-wrap gap-3">
- <label>Market <select className="rounded border border-border bg-card p-2" value={market} onChange={e=>setMarket(e.target.value)}><option value="hk">港股 HK</option><option value="us">美股 US</option></select></label>
+ <label>Market <select aria-label={zh?'選股市場':'Pilot market'} className="rounded border border-border bg-card p-2" value={market} onChange={e=>setMarket(e.target.value)}><option value="hk">港股 HK</option><option value="us">美股 US</option></select></label>
  <label>Strategy <select className="rounded border border-border bg-card p-2" value={mode} onChange={e=>setMode(e.target.value)}>{[['auto','自動策略'],['pullback','縮量回踩'],['breakout','放量突破'],['recovery','趨勢修復']].map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
  <label>Limit <select className="rounded border border-border bg-card p-2" value={limit} onChange={e=>setLimit(Number(e.target.value))}>{[3,5,10].map(n=><option key={n}>{n}</option>)}</select></label>
  <button disabled={busy||!!task} onClick={()=>void run()} className="rounded bg-cyan-600 px-4 py-2 text-white disabled:opacity-50">{task?'Scanning…':'Run HK/US screening'}</button></div>

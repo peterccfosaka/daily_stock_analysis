@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 for (const state of ['disabled', 'error', 'unavailable'] as const) {
   test(`screening entry remains discoverable: ${state}`, async ({ page }, testInfo) => {
+    test.setTimeout(60000);
     let failed = state === 'error';
     const writes: string[] = [];
     await page.route('**/api/**', async (route) => {
@@ -23,9 +24,14 @@ for (const state of ['disabled', 'error', 'unavailable'] as const) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/data');
     const nav = page.getByRole('complementary', { name: '桌面侧边导航' });
+    const statusReady = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith('/screening/status'), { timeout: 20000 });
     await nav.getByRole('link', { name: '选股', exact: true }).click();
     await expect(page).toHaveURL(/\/screening$/);
-    await expect(page.getByRole('button', { name: /运行选股/ })).toBeDisabled();
+    await statusReady;
+    const runButton = page.getByRole('button', { name: /运行选股/ });
+    await expect(runButton).toBeVisible({ timeout: 20000 });
+    await expect(runButton).toBeDisabled();
     if (state === 'disabled') {
       await expect(page.getByRole('button', { name: '开启选股', exact: true })).toBeVisible();
     } else {

@@ -18,9 +18,14 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
    return route.fulfill({json});
   });
   await page.setViewportSize(viewport);
+  test.setTimeout(60000);
+  const statusReady=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/screening/status')&&r.ok(),{timeout:20000});
   await page.goto('/screening');
-  await page.getByLabel('Market',{exact:true}).selectOption('us');
-  await page.getByRole('button',{name:'Run HK/US screening'}).click();
+  await statusReady;
+  const pilot=page.getByRole('region',{name:'HK/US pilot',exact:true});
+  await expect(pilot).toBeVisible({timeout:20000});
+  await pilot.getByRole('combobox',{name:'Pilot market',exact:true}).selectOption('us');
+  await pilot.getByRole('button',{name:'Run HK/US screening'}).click();
   await expect(page.getByText('Last verified analysis (read only)',{exact:true})).toBeVisible();
   await expect(page.getByRole('cell',{name:'90',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
@@ -28,6 +33,7 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   await expect(page.getByText('DataCedar · Stale',{exact:true})).toBeVisible();
   await expect(page.getByText('Yahoo Finance 5m · Provisional',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+  await expect(pilot.getByRole('button',{name:/AI analysis/})).toHaveCount(0);
   expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
  });
 }
