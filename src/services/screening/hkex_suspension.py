@@ -4,9 +4,12 @@ Only explicitly paired exchange HTML notices can establish suspension.
 Discovery is deliberately separate from verification: titles alone are not proof.
 """
 import re
+import json
+import sqlite3
+from pathlib import Path
 import time
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -141,3 +144,129 @@ class EvidenceLookup:
             return deepcopy(self.cache[key])
         except Exception:
             return None
+
+ 
+class PersistentEvidence:
+    """SQLite cache local to the configured preview data directory.
+
+    Store candidate URLs, not a trusted verified flag. Each new scan
+    revalidates original notice bodies before accepting evidence.
+    Negative results expire after 15 minutes.
+    """
+    def __init__(self, path, discover, *, clock=time.time):
+        self.path = Path(path)
+        self.discover = discover
+        self.clock = clock
+
+    def __call__(self, ticker, day):
+        from contextlib import closing
+        try:
+            with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS evidence_candidates "
+                           "(ticker TEXT, day TEXT, created REAL, urls TEXT, "
+                           "PRIMARY KEY(ticker, day))")
+                row = db.execute("SELECT created, urls FROM evidence_candidates "
+                                 "WHERE ticker=? AND day=?", (ticker, day)).fetchone()
+                if row:
+                    urls = json.loads(row[1])
+                    ttl = 86400 if urls else 900
+                    if 0 <= self.clock() - row[0] < ttl:
+                        if not urls:
+                            return None, None
+                        if isinstance(urls, list) and len(urls) == 2 and all(map(official_url, urls)):
+                            return tuple(urls)
+                urls = self.discover(ticker, day)
+                urls = list(urls) if urls and len(urls) == 2 and all(map(official_url, urls)) else []
+                db.execute("INSERT OR REPLACE INTO evidence_candidates VALUES (?,?,?,?)",
+                           (ticker, day, self.clock(), json.dumps(urls)))
+                db.execute("DELETE FROM evidence_candidates WHERE created < ?", (self.clock()-86400*30,))
+                db.execute("DELETE FROM evidence_candidates WHERE rowid NOT IN "
+                           "(SELECT rowid FROM evidence_candidates ORDER BY created DESC LIMIT 1000)")
+                return tuple(urls) if urls else (None, None)
+        except (sqlite3.Error, ValueError, TypeError, OSError):
+            return None, None
+
+
+class HKEXDiscovery:
+    """Experimental official-site title search; candidate links only.
+
+    No stock-ID guess: search exchange notice titles in a short window,
+    then require the exact stock code in the returned record. Ambiguity,
+    truncation, unexpected schema, or any failure returns no evidence.
+    """
+    endpoint = "https://www1.hkexnews.hk/search/titleSearchServlet.do"
+
+    def __init__(self, *, get=requests.get, sleep=time.sleep, clock=time.monotonic):
+        self.get = get
+        self.sleep = sleep
+        self.clock = clock
+        self.remaining = 6
+        self.last = None
+        self.blocked = False
+
+    def _search(self, ticker, day, kind):
+        if self.blocked or self.remaining <= 0:
+            return None
+        target = date.fromisoformat(day)
+        if self.last is not None:
+            self.sleep(max(0, 3 - (self.clock() - self.last)))
+        self.remaining -= 1
+        self.last = self.clock()
+        title = "TRADING HALT" if kind == "halt" else "RESUMPTION OF TRADING"
+        end = target if kind == "halt" else min(target + timedelta(days=14), date.today())
+        params = dict(sortDir=0, sortByOptions="DateTime", category=0,
+                      market="SEHK", stockId=-1, documentType=-1,
+                      fromDate=target.strftime("%Y%m%d"), toDate=end.strftime("%Y%m%d"),
+                      title=title, searchType=0, rowRange=100, lang="EN")
+        try:
+            with self.get(self.endpoint, params=params, timeout=(4,8),
+                          allow_redirects=False, stream=True) as response:
+                if response.status_code == 429:
+                    self.blocked = True
+                if response.status_code != 200:
+                    return None
+                raw = bytearray()
+                for chunk in response.iter_content(8192):
+                    raw.extend(chunk)
+                    if len(raw) > 512000:
+                        return None
+            payload = json.loads(raw)
+            rows = payload.get("result")
+            if isinstance(rows, str):
+                rows = json.loads(rows)
+            if not isinstance(rows, list) or len(rows) >= 100:
+                return None
+            code = str(int(ticker[:4])).zfill(5)
+            links = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get("STOCK_CODE", "")).strip() != code:
+                    continue
+                if title not in str(row.get("TITLE", "")).upper():
+                    continue
+                link = row.get("FILE_LINK")
+                if isinstance(link, str) and link.startswith("/listedco/"):
+                    link = "https://www1.hkexnews.hk" + link
+                if official_url(link):
+                    links.add(link)
+            return next(iter(links)) if len(links) == 1 else None
+        except (requests.RequestException, ValueError, TypeError, AttributeError, OSError):
+            return None
+
+    def __call__(self, ticker, day):
+        if not re.fullmatch(r"\d{4}\.HK", ticker):
+            return None, None
+        halt = self._search(ticker, day, "halt")
+        if not halt:
+            return None, None
+        return halt, self._search(ticker, day, "resume")
+
+
+def build_lookup(database_path):
+    """Opt-in experimental discovery; never an input to frozen strategy."""
+    import os
+    if os.environ.get("DSA_HKEX_DISCOVERY_ENABLED", "").lower() != "true":
+        return None
+    path = Path(database_path).resolve().parent / "hkex_suspension_cache.sqlite3"
+    return EvidenceLookup(PersistentEvidence(path, HKEXDiscovery())).lookup
