@@ -116,3 +116,73 @@ import threading
 
 _datacedar_lock = threading.Lock()
 _datacedar_last_call = 0.0
+
+
+def intraday_reference(frame: pd.DataFrame, session_open, session_close, *, now) -> dict:
+    """Return a reference price only for a complete, closed regular session.
+
+    Never reconstruct a strategy OHLCV bar or mark the price as official.
+    """
+    opened, closed, observed = map(pd.Timestamp, (session_open, session_close, now))
+    if any(t.tzinfo is None for t in (opened, closed, observed)):
+        raise ValueError("intraday: timezone required")
+    opened, closed, observed = (t.tz_convert("America/New_York") for t in (opened, closed, observed))
+    if closed <= opened or observed < closed or opened.date() != closed.date():
+        raise ValueError("intraday: session not completed or invalid")
+    if (closed - opened) % pd.Timedelta(minutes=5):
+        raise ValueError("intraday: unsupported session duration")
+    if not isinstance(frame.index, pd.DatetimeIndex) or frame.index.tz is None:
+        raise ValueError("intraday: timezone-aware timestamps required")
+    index = frame.index.tz_convert("America/New_York")
+    expected = pd.date_range(opened, closed, freq="5min", inclusive="left")
+    if not index.equals(expected):
+        raise ValueError("intraday: incomplete or unexpected bars")
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    if frame.columns.has_duplicates or not set(cols).issubset(frame.columns):
+        raise ValueError("intraday: missing or duplicate columns")
+    v = frame[cols].apply(pd.to_numeric, errors="coerce")
+    if not np.isfinite(v.to_numpy(dtype=float, na_value=np.nan)).all():
+        raise ValueError("intraday: missing or nonfinite values")
+    o, h, l, c, volume = (v[col] for col in cols)
+    if ((o <= 0) | (h <= 0) | (l <= 0) | (c <= 0) | (volume < 0) |
+            (h < o) | (h < c) | (l > o) | (l > c) | (h < l)).any():
+        raise ValueError("intraday: inconsistent values")
+    return {
+        "status": "Provisional", "source": "yfinance_5m",
+        "data_session_date": opened.date().isoformat(),
+        "reference_price": float(c.iloc[-1]),
+        "reference_price_basis": "unadjusted_last_5m_close",
+        "last_bar_start": index[-1].isoformat(),
+        "session_close": closed.isoformat(),
+        "observed_at": observed.isoformat(),
+        "bars": len(index), "strategy_eligible": False,
+    }
+
+
+def fetch_intraday_reference(symbol: str, *, now=None) -> dict:
+    """Read-only optional reference adapter; no automatic strategy integration."""
+    import re
+    import yfinance as yf
+    from src.core.trading_calendar import (
+        MarketPhase, build_market_phase_context, _session_open_close_for_today,
+    )
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,14}", symbol):
+        raise ValueError("intraday: unsupported symbol")
+    if now is not None and pd.Timestamp(now).tzinfo is None:
+        raise ValueError("intraday: timezone required")
+    context = build_market_phase_context(market="us", current_time=now)
+    if context.phase == MarketPhase.UNKNOWN or "calendar_error" in context.warnings:
+        raise ValueError("intraday: unavailable calendar")
+    day = context.effective_daily_bar_date
+    session = pd.Timestamp(day).tz_localize("America/New_York").to_pydatetime()
+    opened, closed = _session_open_close_for_today("us", session)
+    if opened is None or closed is None:
+        raise ValueError("intraday: unavailable session")
+    if context.market_local_time < closed:
+        raise ValueError("intraday: session not completed")
+    data = yf.Ticker(symbol).history(
+        start=day.isoformat(),
+        end=(pd.Timestamp(day) + pd.Timedelta(days=1)).date().isoformat(),
+        interval="5m", auto_adjust=False, prepost=False, timeout=15,
+    )
+    return intraday_reference(data, opened, closed, now=context.market_local_time)

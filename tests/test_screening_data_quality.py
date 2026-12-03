@@ -122,3 +122,70 @@ def test_datacedar_rejects_unknown_exchange(monkeypatch):
     from src.services.screening.data_quality import fetch_datacedar_candidate
     with pytest.raises(ValueError, match="instrument identity"):
         fetch_datacedar_candidate("AAPL", "unknown", "2026-12-01", "2026-12-02")
+
+
+def _intraday_bars(close_hour=16):
+    opened = pd.Timestamp("2026-11-27 09:30", tz="America/New_York")
+    closed = opened.normalize() + pd.Timedelta(hours=close_hour)
+    index = pd.date_range(opened, closed, freq="5min", inclusive="left")
+    frame = pd.DataFrame({"Open": 10., "High": 12., "Low": 9.,
+                          "Close": 11., "Volume": 100}, index=index)
+    return frame, opened, closed
+
+
+@pytest.mark.parametrize("hour,count", [(16, 78), (13, 42)])
+def test_intraday_reference_normal_and_short_sessions(hour, count):
+    from src.services.screening.data_quality import intraday_reference
+    data, opened, closed = _intraday_bars(hour)
+    result = intraday_reference(data, opened, closed, now=closed)
+    assert result["bars"] == count
+    assert result["reference_price"] == 11
+    assert result["status"] == "Provisional"
+    assert result["strategy_eligible"] is False
+    assert "volume" not in result
+
+
+@pytest.mark.parametrize("kind", ["gap", "duplicate", "missing", "infinite", "preclose", "naive"])
+def test_intraday_reference_rejects_bad_data(kind):
+    from src.services.screening.data_quality import intraday_reference
+    data, opened, closed = _intraday_bars()
+    now = closed
+    if kind == "gap":
+        data = data.drop(data.index[5])
+    elif kind == "duplicate":
+        data = pd.concat([data, data.iloc[-1:]])
+    elif kind == "missing":
+        data.iloc[-1, data.columns.get_loc("Close")] = float("nan")
+    elif kind == "infinite":
+        data.iloc[-1, data.columns.get_loc("High")] = float("inf")
+    elif kind == "preclose":
+        now = closed - pd.Timedelta(seconds=1)
+    elif kind == "naive":
+        data.index = data.index.tz_localize(None)
+    with pytest.raises(ValueError, match="intraday"):
+        intraday_reference(data, opened, closed, now=now)
+
+
+def test_fetch_intraday_reference_uses_calendar_and_raw_prices(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from src.core import trading_calendar
+    from src.services.screening.data_quality import fetch_intraday_reference
+    data, opened, closed = _intraday_bars(13)
+    monkeypatch.setattr(trading_calendar, "build_market_phase_context", lambda **kwargs:
+        SimpleNamespace(phase=trading_calendar.MarketPhase.POSTMARKET, warnings=[],
+                        effective_daily_bar_date=opened.date(), market_local_time=closed))
+    monkeypatch.setattr(trading_calendar, "_session_open_close_for_today",
+                        lambda *args: (opened, closed))
+    def history(**kwargs):
+        assert kwargs["interval"] == "5m"
+        assert kwargs["auto_adjust"] is False
+        assert kwargs["prepost"] is False
+        assert kwargs["start"] == "2026-11-27"
+        assert kwargs["end"] == "2026-11-28"
+        return data
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(
+        Ticker=lambda symbol: SimpleNamespace(history=history)))
+    result = fetch_intraday_reference("AAPL", now=closed)
+    assert result["bars"] == 42
+    assert result["strategy_eligible"] is False
