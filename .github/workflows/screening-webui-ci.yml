@@ -1,0 +1,65 @@
+name: Screening WebUI isolated CI
+
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - 'src/**'
+      - 'api/**'
+      - 'tests/**'
+      - 'apps/dsa-web/**'
+      - 'tools/shortline/**'
+      - 'requirements*.txt'
+      - '.github/workflows/screening-webui-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screening-webui-v21-ci
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      DSA_HKEX_DISCOVERY_ENABLED: 'false'
+      SCHEDULE_ENABLED: 'false'
+      SCHEDULE_RUN_IMMEDIATELY: 'false'
+      DSA_RUNTIME_SCHEDULER_SUPPRESS_START: 'true'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen strategy
+        run: |
+          git diff --exit-code b7e34188c6dd1c0979bfbeaedfe3a69667a52068 HEAD -- tools/shortline/ reports/ strategies/ src/services/screening/strategies/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements.txt pytest pytest-asyncio anyio scipy scikit-learn
+          python -m pip check
+      - name: HKEX evidence and backend regression
+        run: |
+          python -m pytest tests/test_hkex_suspension.py tests/test_screening_data_quality.py tests/test_screening_daily_freshness.py tests/test_builtin_screening_engine.py tests/test_screening_api.py tests/test_trading_calendar.py tests/test_shortline_references.py tests/test_shortline_budget_v21.py tests/test_shortline_research_view.py tools/shortline/ -m "not network" -q --tb=short
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: WebUI tests and build
+        working-directory: apps/dsa-web
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Browser safety regression
+        working-directory: apps/dsa-web
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test --config playwright.fixture.config.ts pilot-reference-safety.spec.ts screening-entry.spec.ts screening-explanations.spec.ts screening-language.spec.ts --retries=0 --repeat-each=3 --reporter=list
