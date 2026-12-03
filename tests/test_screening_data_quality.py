@@ -246,3 +246,49 @@ def test_pilot_guarded_download_rejects_missing_adjusted(monkeypatch):
     data["Adj Close"] = float("nan")
     fetch = guarded_download("us", date(2026, 12, 2), lambda *a, **kw: data)
     assert fetch(["AAPL"]).empty
+
+@pytest.mark.parametrize("market", ["hk", "us"])
+def test_pilot_retry_only_for_hk(monkeypatch, market):
+    from src import shortline_data_guard as guard
+    from unittest.mock import Mock
+    frame = pd.DataFrame({"Open": 10., "High": 12., "Low": 9.,
+                          "Close": 11., "Adj Close": 11., "Volume": 100},
+                         index=pd.bdate_range("2026-10-01", periods=40))
+    monkeypatch.setattr(guard, "get_trading_dates", lambda *a: frame.index)
+    retry = Mock(return_value=frame)
+    audit = []
+    result = guard.guarded_download(market, frame.index[-1].date(),
+        lambda *a, **kw: pd.DataFrame(), individual=retry, audit=audit)(["0017.HK"])
+    assert result.empty == (market == "us")
+    assert retry.call_count == (1 if market == "hk" else 0)
+    if market == "hk":
+        assert audit[0]["reason"] == "individual_retry"
+
+
+def test_hk_repaired_candidate_never_enters_scanner(monkeypatch):
+    from src import shortline_data_guard as guard
+    frame = pd.DataFrame({"Open": 10., "High": 12., "Low": 9.,
+                          "Close": 11., "Adj Close": 11., "Volume": 100,
+                          "Repaired?": True},
+                         index=pd.bdate_range("2026-10-01", periods=40))
+    monkeypatch.setattr(guard, "get_trading_dates", lambda *a: frame.index)
+    audit = []
+    bad = frame.assign(Open=20.)
+    result = guard.guarded_download("hk", frame.index[-1].date(),
+        lambda *a, **kw: bad, individual=lambda _: bad,
+        repair=lambda _: frame, audit=audit)(["0316.HK"])
+    assert result.empty
+    assert audit[0]["status"] == "Provisional"
+    assert audit[0]["strategy_eligible"] is False
+
+
+def test_hk_recovery_budget(monkeypatch):
+    from src import shortline_data_guard as guard
+    from unittest.mock import Mock
+    retry = Mock(return_value=pd.DataFrame())
+    repair = Mock(return_value=pd.DataFrame())
+    fetch = guard.guarded_download("hk", pd.Timestamp("2026-12-02").date(),
+        lambda *a, **kw: pd.DataFrame(), individual=retry, repair=repair)
+    assert fetch([str(i) for i in range(10)]).empty
+    assert fetch(["extra"]).empty
+    assert retry.call_count + repair.call_count == 6
