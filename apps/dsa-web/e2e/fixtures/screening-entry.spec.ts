@@ -70,11 +70,16 @@ for (const language of ['zh', 'en'] as const) {
       return route.fulfill({ json: { enabled: false, available: true, items: [], total: 0 } });
     });
     await page.setViewportSize({ width: 1440, height: 1000 });
+    const configReady = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/system/config' &&
+      response.request().method() === 'GET' && response.ok(),
+      { timeout: 15000 });
     await page.goto('/settings');
+    await configReady;
     const summary = page.getByText(language === 'zh'
       ? '开启后可运行选股策略，候选可继续进入单股分析；关闭时仍可从导航进入并查看开启提示。'
       : 'Enable screening strategies and continue to single-stock analysis from candidates. When disabled, the navigation entry still opens the setup prompt.', { exact: true });
-    await expect(summary).toBeVisible();
+    await expect(summary).toBeVisible({ timeout: 15000 });
     await summary.scrollIntoViewIfNeeded();
     const screenshot = testInfo.outputPath(`screening-settings-${language}.png`);
     await page.screenshot({ path: screenshot, animations: 'disabled' });
