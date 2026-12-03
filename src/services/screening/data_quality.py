@@ -80,7 +80,13 @@ def fetch_datacedar_candidate(symbol: str, exchange: str, start, end) -> pd.Data
                 or meta["daily_mode"] != "session"):
             raise ValueError("identity mismatch")
         frame = pd.DataFrame(payload["data"])
-        frame["date"] = pd.to_datetime(frame["ts_ms"], unit="ms", utc=True).dt.tz_convert(
+        # The vendor may serialize epoch milliseconds as decimal strings.
+        # Reject malformed values rather than silently rounding or dropping bars.
+        timestamps = frame["ts_ms"].map(str)
+        if not timestamps.str.fullmatch(r"[0-9]{13}").all():
+            raise ValueError("invalid epoch milliseconds")
+        milliseconds = timestamps.astype("int64")
+        frame["date"] = pd.to_datetime(milliseconds, unit="ms", utc=True).dt.tz_convert(
             "America/New_York").dt.strftime("%Y-%m-%d")
         frame = frame[["date", "open", "high", "low", "close", "volume"]].sort_values("date").reset_index(drop=True)
         require_complete_ohlcv(frame)

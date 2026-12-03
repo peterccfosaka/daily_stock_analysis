@@ -84,11 +84,16 @@ def test_datacedar_candidate_missing_key(monkeypatch):
         fetch_datacedar_candidate("AAPL", "nasdaq", "2026-12-01", "2026-12-02")
 
 
-def test_datacedar_candidate_fetch_is_adjusted_and_reference_only(monkeypatch):
+@pytest.mark.parametrize("timestamp_kind", ["integer", "string", "fraction", "seconds", "missing", "overflow"])
+def test_datacedar_candidate_fetch_is_adjusted_and_reference_only(monkeypatch, timestamp_kind):
     from types import SimpleNamespace
     import requests
     from src.services.screening import data_quality
     monkeypatch.setenv("DATACEDAR_KEY", "dummy-test-key")
+    timestamp = int(pd.Timestamp("2026-12-02T14:00:00Z").timestamp()*1000)
+    timestamp = {"integer": timestamp, "string": str(timestamp),
+                 "fraction": str(timestamp) + ".5", "seconds": timestamp // 1000,
+                 "missing": None, "overflow": "99999999999999999999"}[timestamp_kind]
     def get(url, **kwargs):
         assert url.endswith("/nasdaq:AAPL/bars")
         assert kwargs["params"]["adjustment"] == "all"
@@ -97,9 +102,13 @@ def test_datacedar_candidate_fetch_is_adjusted_and_reference_only(monkeypatch):
         return SimpleNamespace(status_code=200, json=lambda: {
             "meta": {"sid": "nasdaq:AAPL", "currency": "USD",
                      "timezone": "America/New_York", "daily_mode": "session"},
-            "data": [{"ts_ms": int(pd.Timestamp("2026-12-02T14:00:00Z").timestamp()*1000),
+            "data": [{"ts_ms": timestamp,
                       "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100}]})
     monkeypatch.setattr(requests, "get", get)
+    if timestamp_kind not in {"integer", "string"}:
+        with pytest.raises(ValueError, match="invalid candidate response"):
+            data_quality.fetch_datacedar_candidate("AAPL", "nasdaq", "2026-12-01", "2026-12-02")
+        return
     result = data_quality.fetch_datacedar_candidate("AAPL", "nasdaq", "2026-12-01", "2026-12-02")
     assert result.iloc[0]["date"] == "2026-12-02"
     assert result.attrs["strategy_eligible"] is False
