@@ -30,7 +30,7 @@ SCREENING_ROOT = REPO_ROOT / "src" / "services" / "screening"
 # Original code written for this repo, not derived from AlphaSift: the
 # bundled-engine derivation notice does not apply to these files. Keep
 # this list explicit — anything not listed here is still checked.
-ORIGINAL_SCREENING_FILES = frozenset({"factor_mapping.py"})
+ORIGINAL_SCREENING_FILES = frozenset({"factor_mapping.py", "data_quality.py"})
 
 
 def test_screening_modelflare_channel_uses_shared_default_endpoint() -> None:
