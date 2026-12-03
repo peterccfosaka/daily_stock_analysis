@@ -39,3 +39,37 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
  });
 }
+
+
+for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
+ test(`HK repaired history cannot promote at ${viewport.width}x${viewport.height}`,async({page})=>{
+  const writes:string[]=[];
+  const report={run_id:'hk-repair',market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-03',created_at:1796250000,valid_data_count:58,universe_size:60,selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-03',data_recovery:[{symbol:'0316.HK',status:'Provisional',reason:'repair_basis_unverified',repaired_bars:1,strategy_eligible:false,reference:{status:'raw_match_basis_unverified'}}]};
+  await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+  await page.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(!path.startsWith('/api/'))return route.continue();
+   if(route.request().method()!=='GET')writes.push(path);
+   let json:unknown={items:[],total:0};
+   if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+   else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+   else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+   else if(path.endsWith('/pilot/history'))json=[];
+   else if(path.endsWith('/pilot/run'))json={result:report,cached:true};
+   return route.fulfill({json});
+  });
+  await page.setViewportSize(viewport);
+  test.setTimeout(60000);
+  const ready=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/screening/status')&&r.ok(),{timeout:20000});
+  await page.goto('/screening');
+  await ready;
+  const pilot=page.getByRole('region',{name:'HK/US pilot',exact:true});
+  await pilot.getByRole('combobox',{name:'Pilot market',exact:true}).selectOption('hk');
+  await pilot.getByRole('button',{name:'Run HK/US screening'}).click();
+  await expect(pilot.getByText('HK data recovery records',{exact:true})).toBeVisible();
+  await expect(pilot.getByText(/Raw prices match; session basis unconfirmed/)).toBeVisible();
+  await expect(pilot.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+  await expect(pilot.getByRole('button',{name:/AI analysis/})).toHaveCount(0);
+  expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
+ });
+}
