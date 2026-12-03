@@ -32,3 +32,31 @@ it.each([false,true])('keeps repaired HK records reference only (zh=%s)',(zh)=>{
   expect(screen.getByRole('alert')).toHaveTextContent(zh?'價格基準未核實':'price basis unverified');
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
 });
+
+it.each([false,true])('separates suspension integrity from strategy eligibility (zh=%s)',(zh)=>{
+  const halt='https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm';
+  const resume='https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1116/2026111600157.htm';
+  render(<PilotDataQuality report={{...report,status:'partial_data',data_quality_status:'Invalid',strategy_eligible:false,universe_size:60,data_integrity_count:58,strategy_eligible_count:57,data_recovery:[
+    {symbol:'0017.HK',status:'Confirmed Suspension',reason:'confirmed_suspension',dates:['2026-11-13'],strategy_eligible:false,evidence:[{halt_url:halt,resume_url:resume,halt_date:'2026-11-13',resume_date:'2026-11-16',source:'HKEX',verified:true}]},
+    {symbol:'0762.HK',status:'Provisional',reason:'repair_basis_unverified',strategy_eligible:false},
+    {symbol:'0316.HK',status:'Provisional',reason:'repair_basis_unverified',strategy_eligible:false,reference:{status:'raw_match_basis_unverified'}}
+  ]}} historical={false} zh={zh}/>);
+  const alert=screen.getByRole('alert');
+  expect(alert).toHaveTextContent(zh?'數據完整性覆蓋率: 58/60':'Data integrity coverage: 58/60');
+  expect(alert).toHaveTextContent(zh?'策略適用性覆蓋率: 57/60':'Strategy eligibility coverage: 57/60');
+  expect(alert).toHaveTextContent(zh?'已確認停牌；不適用策略':'Confirmed Suspension; strategy ineligible');
+  expect(screen.getByRole('link',{name:zh?'停牌公告 2026-11-13':'Halt notice 2026-11-13'})).toHaveAttribute('href',halt);
+  expect(screen.getByRole('link',{name:zh?'復牌公告 2026-11-16':'Resumption notice 2026-11-16'})).toHaveAttribute('href',resume);
+  expect(alert).toHaveTextContent('0762.HK');
+  expect(alert).toHaveTextContent('0316.HK');
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+});
+
+it.each([false,true])('does not label unknown zero volume as confirmed (zh=%s)',(zh)=>{
+  render(<PilotDataQuality report={{...report,status:'partial_data',data_quality_status:'Invalid',strategy_eligible:false,data_recovery:[
+    {symbol:'0017.HK',status:'Unverified Zero Volume',reason:'unverified_zero_volume',dates:['2026-11-12'],strategy_eligible:false,evidence:[]}
+  ]}} historical={false} zh={zh}/>);
+  expect(screen.getByRole('alert')).toHaveTextContent(zh?'零成交量未核實；不適用策略':'Unverified Zero Volume; strategy ineligible');
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+});
