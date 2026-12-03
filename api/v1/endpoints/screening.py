@@ -419,7 +419,8 @@ class PilotAnalysisRequest(BaseModel):
 @router.post("/pilot/run", status_code=202)
 def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep)):
     _ensure_screening_enabled(config)
-    from tools.shortline.hk_us_pullback import POOLS, scan, PRIMARY, BREAKOUT, RECOVERY, completed_cutoff
+    from tools.shortline.hk_us_pullback import POOLS, scan, PRIMARY, BREAKOUT, RECOVERY
+    from src.shortline_data_guard import expected_session, guarded_download, verified, finalize_report
     from contextlib import closing
     global _pilot_task
     queue = get_task_queue()
@@ -429,7 +430,7 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
                              (request.market, request.mode, request.limit, time.time()-900)).fetchone()
             if row:
                 cached = json.loads(row[0])
-                if cached.get("status") == "complete" and cached.get("cutoff") == str(completed_cutoff(request.market)):
+                if verified(cached, expected_session(request.market)):
                     return {"result": cached, "cached": True}
         active = queue.get_task(_pilot_task) if _pilot_task else None
         if active and active.status in _ACTIVE:
@@ -437,8 +438,27 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
         run_id = uuid.uuid4().hex
         def run():
             mode = {"auto": None, "pullback": PRIMARY, "breakout": BREAKOUT, "recovery": RECOVERY}[request.mode]
-            result = scan(request.market, POOLS[request.market], request.limit, strategy=mode)
+            import yfinance as yf
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            expected = expected_session(request.market, now)
+            result = scan(request.market, POOLS[request.market], request.limit, strategy=mode,
+                          now=now, downloader=guarded_download(request.market, expected, yf.download))
             result.update(run_id=run_id, mode=request.mode, created_at=time.time())
+            previous = None
+            with closing(_pilot_db(config)) as db:
+                for (payload,) in db.execute(
+                    "SELECT payload FROM runs WHERE market=? AND mode=? AND lim=? ORDER BY created DESC",
+                    (request.market, request.mode, request.limit),
+                ):
+                    try:
+                        candidate = json.loads(payload)
+                        if verified(candidate, candidate.get("data_session_date")):
+                            previous = candidate
+                            break
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+            result = finalize_report(result, expected, previous)
             with closing(_pilot_db(config)) as db, db:
                 db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)", (run_id, result["created_at"], request.market, request.mode, request.limit, json.dumps(result, allow_nan=False)))
                 db.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY created DESC LIMIT 100)")
@@ -477,6 +497,9 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         if not row:
             raise api_error(404, "pilot_not_found", "Run not found.")
         report = json.loads(row[0])
+        from src.shortline_data_guard import expected_session, verified
+        if not verified(report, expected_session(report["market"])):
+            raise api_error(409, "pilot_data_unverified", "Data is stale or unverified. Run a fresh scan before analysis.")
         if not any(x["symbol"] == request.symbol for x in report["candidates"]):
             raise api_error(422, "pilot_not_qualified", "Only qualified candidates can use this analysis entry.")
         active = queue.get_task(_pilot_analysis) if _pilot_analysis else None

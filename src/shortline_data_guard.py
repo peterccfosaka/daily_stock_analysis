@@ -1,0 +1,95 @@
+"""Live pilot data gate; separate from frozen strategy and historical research."""
+from copy import deepcopy
+from datetime import datetime, timezone
+
+import pandas as pd
+
+from src.core.trading_calendar import (
+    MarketPhase, build_market_phase_context, get_trading_dates,
+)
+from src.services.screening.data_quality import require_complete_ohlcv
+
+
+def expected_session(market, now=None):
+    context = build_market_phase_context(market=market, current_time=now)
+    if context.phase == MarketPhase.UNKNOWN or any(
+        w in context.warnings for w in ("calendar_error", "calendar_unavailable")
+    ):
+        return None
+    return context.effective_daily_bar_date
+
+
+def guarded_download(market, expected, downloader):
+    """Reject incomplete raw/adjusted histories before the frozen scanner."""
+    def download(batch, **kwargs):
+        if expected is None:
+            raise ValueError("pilot calendar unavailable")
+        data = downloader(batch, **kwargs)
+        frames = {}
+        for ticker in batch:
+            try:
+                if isinstance(data.columns, pd.MultiIndex):
+                    frame = data[ticker].copy()
+                elif len(batch) == 1:
+                    frame = data.copy()
+                else:
+                    continue
+                dates = pd.DatetimeIndex(pd.to_datetime(
+                    frame.index.astype(str).str[:10], format="%Y-%m-%d"))
+                frame.index = dates
+                frame = frame.loc[dates.date <= expected].tail(40)
+                require_complete_ohlcv(frame)
+                adjusted = pd.to_numeric(frame["Adj Close"], errors="coerce")
+                if not adjusted.map(lambda x: pd.notna(x) and 0 < x < float("inf")).all():
+                    continue
+                if len(frame) < 26 or frame.index[-1].date() != expected:
+                    continue
+                sessions = get_trading_dates(market, frame.index[0].date(), expected)
+                if sessions is None or not frame.index.equals(sessions):
+                    continue
+                frames[ticker] = frame
+            except (ValueError, TypeError, KeyError, OverflowError, IndexError):
+                continue
+        return pd.concat(frames, axis=1) if frames else pd.DataFrame()
+    return download
+
+
+def verified(report, expected):
+    """A legacy or partial result is never eligible for reuse or analysis."""
+    if expected is None or not isinstance(report, dict):
+        return False
+    day = str(expected)
+    count = report.get("universe_size")
+    return (
+        report.get("data_quality_status") == "Verified"
+        and report.get("strategy_eligible") is True
+        and report.get("status") == "complete"
+        and report.get("data_session_date") == day
+        and type(count) is int and count > 0
+        and report.get("valid_data_count") == count
+        and report.get("bar_date_counts") == {day: count}
+        and all(isinstance(row, dict) and row.get("bar_date") == day
+                for row in report.get("candidates", []) + report.get("watchlist", []))
+    )
+
+
+def finalize_report(report, expected, previous=None):
+    result = deepcopy(report)
+    result.update(data_quality_status="Verified", strategy_eligible=True,
+                  data_session_date=str(expected) if expected is not None else None)
+    if verified(result, expected):
+        return result
+    result.update(data_quality_status="Invalid", strategy_eligible=False,
+                  candidates=[], watchlist=[], qualified_count=0,
+                  manual_pass_count=0, passed=0)
+    if previous is not None and verified(previous, previous.get("data_session_date")):
+        result["data_quality_status"] = "Stale"
+        result["last_verified_analysis"] = {
+            "run_id": previous.get("run_id"),
+            "data_session_date": previous["data_session_date"],
+            "created_at": previous.get("created_at"),
+            "candidates": deepcopy(previous.get("candidates", [])),
+            "watchlist": deepcopy(previous.get("watchlist", [])),
+            "strategy_eligible": False,
+        }
+    return result

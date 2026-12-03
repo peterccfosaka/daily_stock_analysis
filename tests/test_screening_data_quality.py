@@ -189,3 +189,51 @@ def test_fetch_intraday_reference_uses_calendar_and_raw_prices(monkeypatch):
     result = fetch_intraday_reference("AAPL", now=closed)
     assert result["bars"] == 42
     assert result["strategy_eligible"] is False
+
+
+def _pilot_report():
+    return {"status": "complete", "universe_size": 2, "valid_data_count": 2,
+            "bar_date_counts": {"2026-12-02": 2}, "run_id": "old",
+            "candidates": [{"symbol": "AAPL", "bar_date": "2026-12-02", "score": 90}],
+            "watchlist": []}
+
+
+def test_pilot_verified_current_only():
+    from src.shortline_data_guard import finalize_report, verified
+    report = _pilot_report()
+    assert not verified(report, "2026-12-02")
+    good = finalize_report(report, "2026-12-02")
+    assert verified(good, "2026-12-02")
+    assert not verified(good, "2026-12-03")
+    assert not verified(good, None)
+
+
+def test_pilot_partial_uses_read_only_history():
+    from src.shortline_data_guard import finalize_report, verified
+    old = finalize_report(_pilot_report(), "2026-12-02")
+    bad = _pilot_report()
+    bad["status"] = "partial_data"
+    result = finalize_report(bad, "2026-12-03", old)
+    assert result["data_quality_status"] == "Stale"
+    assert result["candidates"] == []
+    assert result["strategy_eligible"] is False
+    assert result["last_verified_analysis"]["candidates"][0]["score"] == 90
+    assert result["last_verified_analysis"]["strategy_eligible"] is False
+    assert verified(old, "2026-12-02")
+
+
+def test_pilot_no_valid_history():
+    from src.shortline_data_guard import finalize_report
+    result = finalize_report(_pilot_report(), "2026-12-03")
+    assert result["data_quality_status"] == "Invalid"
+    assert result["candidates"] == []
+    assert "last_verified_analysis" not in result
+
+
+def test_pilot_guarded_download_rejects_missing_adjusted(monkeypatch):
+    from src.shortline_data_guard import guarded_download
+    from datetime import date
+    data = bars()
+    data["Adj Close"] = float("nan")
+    fetch = guarded_download("us", date(2026, 12, 2), lambda *a, **kw: data)
+    assert fetch(["AAPL"]).empty
