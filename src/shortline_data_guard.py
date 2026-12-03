@@ -30,13 +30,31 @@ _SUSPENSION_EVIDENCE = {
 }
 
 
-def zero_volume_record(ticker, frame):
+def zero_volume_record(ticker, frame, evidence_lookup=None):
     """Classify zero-volume sessions without changing any input bars."""
     days = [str(d.date()) for d in frame.index[pd.to_numeric(frame["Volume"], errors="coerce").eq(0)]]
     if not days:
         return None
     evidence = [deepcopy(_SUSPENSION_EVIDENCE[(ticker, day)])
                 for day in days if (ticker, day) in _SUSPENSION_EVIDENCE]
+    if evidence_lookup is not None and ticker.endswith(".HK"):
+        from src.services.screening.hkex_suspension import official_url
+        for day in days:
+            if (ticker, day) in _SUSPENSION_EVIDENCE:
+                continue
+            try:
+                found = evidence_lookup(ticker, day)
+                if (isinstance(found, dict) and found.get("verified") is True
+                        and found.get("source") == "HKEX"
+                        and found.get("halt_date") == day
+                        and pd.Timestamp(found["resume_date"]).date() > pd.Timestamp(day).date()
+                        and official_url(found.get("halt_url"))
+                        and official_url(found.get("resume_url"))
+                        and found["halt_url"] != found["resume_url"]):
+                    evidence.append(deepcopy(found))
+            except Exception:
+                # External evidence is optional; failures cannot promote a bar.
+                continue
     confirmed = len(evidence) == len(days)
     return {"symbol": ticker,
             "status": "Confirmed Suspension" if confirmed else "Unverified Zero Volume",
@@ -45,7 +63,7 @@ def zero_volume_record(ticker, frame):
             "data_integrity": confirmed}
 
 
-def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None, crosscheck=None):
+def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None, crosscheck=None, evidence_lookup=None):
     """Recover missing HK histories without admitting repaired prices."""
     records = audit if audit is not None else []
     budget = 6
@@ -87,7 +105,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
         for ticker in batch:
             try:
                 frame = validate(data, ticker, len(batch) == 1)
-                zero = zero_volume_record(ticker, frame)
+                zero = zero_volume_record(ticker, frame, evidence_lookup if market == "hk" else None)
                 if zero is not None:
                     records.append(zero)
                     continue
@@ -104,7 +122,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
             try:
                 raw = individual(ticker)
                 frame = validate(raw, ticker, True)
-                zero = zero_volume_record(ticker, frame)
+                zero = zero_volume_record(ticker, frame, evidence_lookup if market == "hk" else None)
                 if zero is not None:
                     entry.update(zero)
                     continue
