@@ -7,6 +7,8 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
   await page.route('**/api/**',async route=>{
    const path=new URL(route.request().url()).pathname;
+   // Vite also serves /src/api/... modules. Never mock JavaScript imports.
+   if(!path.startsWith('/api/'))return route.continue();
    if(route.request().method()!=='GET')writes.push(path);
    let json:unknown={items:[],total:0};
    if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
