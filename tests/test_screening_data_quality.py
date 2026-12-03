@@ -45,3 +45,33 @@ def test_unordered_dates():
 def test_chinese_schema():
     data = bars().rename(columns={"Open": "开盘", "High": "最高", "Low": "最低", "Close": "收盘", "Volume": "成交量"})
     require_complete_ohlcv(data.rename_axis("日期").reset_index())
+
+
+def test_snapshot_requires_completed_session(monkeypatch):
+    from datetime import date
+    from src.services.screening import snapshot_us
+    data = bars()
+    monkeypatch.setattr(snapshot_us, "get_trading_dates",
+                        lambda *args: pd.DatetimeIndex(data.index))
+    snapshot_us._require_completed_snapshot_sessions(data, date(2026, 12, 2))
+    with pytest.raises(ValueError, match="stale"):
+        snapshot_us._require_completed_snapshot_sessions(data.iloc[:1], date(2026, 12, 2))
+
+
+def test_snapshot_rejects_session_gap(monkeypatch):
+    from datetime import date
+    from src.services.screening import snapshot_us
+    data = bars()
+    data.index = pd.to_datetime(["2026-11-30", "2026-12-02"])
+    monkeypatch.setattr(snapshot_us, "get_trading_dates",
+                        lambda *args: pd.date_range("2026-11-30", "2026-12-02"))
+    with pytest.raises(ValueError, match="missing"):
+        snapshot_us._require_completed_snapshot_sessions(data, date(2026, 12, 2))
+
+
+def test_snapshot_rejects_unavailable_calendar(monkeypatch):
+    from datetime import date
+    from src.services.screening import snapshot_us
+    monkeypatch.setattr(snapshot_us, "get_trading_dates", lambda *args: None)
+    with pytest.raises(ValueError, match="missing"):
+        snapshot_us._require_completed_snapshot_sessions(bars(), date(2026, 12, 2))

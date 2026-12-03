@@ -16,7 +16,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import pandas as pd
 
-from src.core.trading_calendar import MARKET_TIMEZONE
+from src.core.trading_calendar import (MARKET_TIMEZONE, MarketPhase, build_market_phase_context, get_trading_dates)
 from src.services.screening.data_quality import require_complete_ohlcv
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,12 @@ def fetch_us_snapshot(
 
     logger.info("Fetching US snapshot for %d tickers", len(tickers))
 
-    hist_end = pd.Timestamp.now().normalize()
+    context = build_market_phase_context(market="us")
+    if context.phase == MarketPhase.UNKNOWN or "calendar_error" in context.warnings:
+        raise RuntimeError("US snapshot: trading calendar unavailable")
+    expected = context.effective_daily_bar_date
+    # Yahoo's end is exclusive. Request the last completed US session only.
+    hist_end = pd.Timestamp(expected) + pd.DateOffset(days=1)
     hist_start = hist_end - pd.Timedelta(days=30)
     data = yf.download(
         tickers,
@@ -123,6 +128,7 @@ def fetch_us_snapshot(
                 return None
 
             require_complete_ohlcv(hist)
+            _require_completed_snapshot_sessions(hist, expected)
             if len(hist) < 2:
                 return None
 
@@ -144,6 +150,7 @@ def fetch_us_snapshot(
             return {
                 "code": ticker,
                 "name": ticker,
+                "data_session_date": expected.isoformat(),
                 "price": price,
                 "change_pct": round(change_pct, 2),
                 "amount": round(volume * price, 0),
@@ -187,6 +194,17 @@ def fetch_us_snapshot(
     df.attrs["snapshot_source"] = "yfinance"
     logger.info("US snapshot: %d rows from yfinance", len(df))
     return df
+
+
+def _require_completed_snapshot_sessions(hist: pd.DataFrame, expected) -> None:
+    """Require a complete sequence ending at the last completed US session."""
+    dates = pd.DatetimeIndex(pd.to_datetime(hist.index.astype(str).str[:10],
+                                           errors="coerce", format="mixed"))
+    if dates.empty or dates.isna().any() or dates[-1].date() != expected:
+        raise ValueError("US snapshot: stale or unexpected session")
+    sessions = get_trading_dates("us", dates[0].date(), expected)
+    if sessions is None or not dates.equals(sessions):
+        raise ValueError("US snapshot: missing or unexpected trading sessions")
 
 
 def _enrich_info_fields(df: pd.DataFrame) -> None:
