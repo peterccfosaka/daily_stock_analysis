@@ -335,3 +335,40 @@ def test_hk_reference_429_stops_additional_calls(monkeypatch):
     assert result.empty
     assert crosscheck.call_count == 1
     assert all(not row["strategy_eligible"] for row in audit)
+
+
+@pytest.mark.parametrize("symbol,status", [
+    ("0017.HK", "Confirmed Suspension"),
+    ("0762.HK", "Unverified Zero Volume"),
+    ("0316.HK", "Unverified Zero Volume"),
+])
+def test_suspension_never_promotes(monkeypatch, symbol, status):
+    from src import shortline_data_guard as guard
+    from unittest.mock import Mock
+    frame = pd.DataFrame({"Open":4.87,"High":4.87,"Low":4.87,
+                          "Close":4.87,"Adj Close":4.87,"Volume":100},
+                         index=pd.bdate_range("2026-10-09",periods=40))
+    frame.loc["2026-11-13","Volume"] = 0
+    original = frame.copy(deep=True)
+    monkeypatch.setattr(guard,"get_trading_dates",lambda *a:frame.index)
+    retry = Mock()
+    audit = []
+    result = guard.guarded_download("hk",frame.index[-1].date(),
+        lambda *a,**kw:frame,individual=retry,audit=audit)([symbol])
+    assert result.empty
+    assert audit[0]["status"] == status
+    assert audit[0]["strategy_eligible"] is False
+    assert audit[0]["dates"] == ["2026-11-13"]
+    assert audit[0]["data_integrity"] is (symbol == "0017.HK")
+    retry.assert_not_called()
+    pd.testing.assert_frame_equal(frame,original)
+
+
+def test_suspension_evidence_exact_date_and_symbol():
+    from src.shortline_data_guard import zero_volume_record
+    frame = pd.DataFrame({"Volume":[0,0]},
+        index=pd.to_datetime(["2026-11-13","2026-11-16"]))
+    result = zero_volume_record("0017.HK",frame)
+    assert result["status"] == "Unverified Zero Volume"
+    assert result["data_integrity"] is False
+    assert result["strategy_eligible"] is False
