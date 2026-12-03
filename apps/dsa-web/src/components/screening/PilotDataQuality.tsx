@@ -5,7 +5,10 @@ export type PilotQualityReport = {
   strategy_eligible?:boolean;
   data_session_date?:string|null;
   created_at:number;
-  data_recovery?:{symbol:string;status:string;reason:string;repaired_bars?:number|null;strategy_eligible:boolean;reference?:{status:string;session?:string;providers?:string[]}}[];
+  universe_size?:number;
+  data_integrity_count?:number;
+  strategy_eligible_count?:number;
+  data_recovery?:{symbol:string;status:string;reason:string;dates?:string[]; evidence?:{halt_url:string;resume_url:string;halt_date:string;resume_date:string;source:string;verified:boolean}[];repaired_bars?:number|null;strategy_eligible:boolean;reference?:{status:string;session?:string;providers?:string[]}}[];
   last_verified_analysis?:{
     data_session_date:string;
     created_at?:number;
@@ -29,9 +32,13 @@ export default function PilotDataQuality({report,historical,zh}:{
     <p>{zh?'數據來源：Yahoo Finance 日線（原始及調整價格）':'Source: Yahoo Finance daily bars (raw and adjusted prices)'}</p>
     <p>{zh?'分析交易日：':'Analysis session: '}{date??'—'} · {zh?'紀錄時間：':'Record time: '}{Number.isFinite(updated)?new Date(updated*1000).toLocaleString(zh?'zh-HK':'en-GB'):'—'}</p>
     <p>{eligible?(zh?'已通過完整性及交易日檢查；並非買入指示。':'Passed completeness and session checks; not a buy instruction.'):(zh?'只供參考。禁止從此結果提交新分析或匯出新候選名單。':'Reference only. New analysis and candidate export are disabled for this result.')}</p>
+    {typeof report.data_integrity_count==='number'&&typeof report.strategy_eligible_count==='number'&&typeof report.universe_size==='number'&&<div>
+      <p>{zh?'數據完整性覆蓋率':'Data integrity coverage'}: {report.data_integrity_count}/{report.universe_size}</p>
+      <p>{zh?'策略適用性覆蓋率':'Strategy eligibility coverage'}: {report.strategy_eligible_count}/{report.universe_size}</p>
+    </div>}
     {Array.isArray(report.data_recovery)&&report.data_recovery.length>0&&<div className="space-y-1">
       <h4 className="font-medium">{zh?'港股數據恢復紀錄':'HK data recovery records'}</h4>
-      {report.data_recovery.map((entry,i)=><p key={entry.symbol+i}>{entry.symbol} · {entry.reason==='individual_retry'?(zh?'個別補查通過品質檢查':'Individual retry passed quality checks'):entry.reason==='repair_basis_unverified'?(zh?'修復資料僅供參考，價格基準未核實':'Repaired data is reference only; price basis unverified'):(zh?'恢復未通過':'Recovery not verified')}{entry.reference&&(' · '+(entry.reference.status==='raw_match_basis_unverified'?(zh?'原始價格吻合，統計口徑未確認':'Raw prices match; session basis unconfirmed'):entry.reference.status==='reference_mismatch'?(zh?'參考價格不符':'Reference mismatch'):(zh?'參考佐證不足':'Reference evidence insufficient')))}{typeof entry.repaired_bars==='number'&&(' · '+entry.repaired_bars+(zh?' 筆修復':' repaired bars'))}</p>)}
+      {report.data_recovery.map((entry,i)=><p key={entry.symbol+i}>{entry.symbol} · {entry.reason==='confirmed_suspension'?(zh?'已確認停牌；不適用策略':'Confirmed Suspension; strategy ineligible'):entry.reason==='unverified_zero_volume'?(zh?'零成交量未核實；不適用策略':'Unverified Zero Volume; strategy ineligible'):entry.reason==='individual_retry'?(zh?'個別補查通過品質檢查':'Individual retry passed quality checks'):entry.reason==='repair_basis_unverified'?(zh?'修復資料僅供參考，價格基準未核實':'Repaired data is reference only; price basis unverified'):(zh?'恢復未通過':'Recovery not verified')}{entry.dates?.join(', ')&&(' · '+entry.dates.join(', '))}{entry.evidence?.map((e,j)=><span key={j}> · HKEX {e.verified?(zh?'已核實':'verified'):''} · <a href={e.halt_url} target="_blank" rel="noreferrer">{zh?'停牌公告':'Halt notice'} {e.halt_date}</a> · <a href={e.resume_url} target="_blank" rel="noreferrer">{zh?'復牌公告':'Resumption notice'} {e.resume_date}</a></span>)}{entry.reference&&(' · '+(entry.reference.status==='raw_match_basis_unverified'?(zh?'原始價格吻合，統計口徑未確認':'Raw prices match; session basis unconfirmed'):entry.reference.status==='reference_mismatch'?(zh?'參考價格不符':'Reference mismatch'):(zh?'參考佐證不足':'Reference evidence insufficient')))}{typeof entry.repaired_bars==='number'&&(' · '+entry.repaired_bars+(zh?' 筆修復':' repaired bars'))}</p>)}
     </div>}
     {prior&&<div className="space-y-2">
       <h4 className="font-medium">{zh?'上一次有效分析（唯讀）':'Last verified analysis (read only)'}</h4>
