@@ -72,7 +72,7 @@ const researchNotes: Record<string,string> = {
   'all available valid sources must agree; unresolved bars remain quarantined':'所有可用且有效的來源須一致；未解決價格仍被隔離。',
 };
 function ResearchNote({value,zh}:{value:string;zh:boolean}) {
-  return zh && researchNotes[value] ? <span title={value}>{researchNotes[value]}</span> : <span>{value}</span>;
+  return zh && researchNotes[value] ? <span>{researchNotes[value]} <span lang="en" className="text-xs opacity-80">({value})</span></span> : <span>{value}</span>;
 }
 function reportLabel(id:string,zh:boolean) { return zh ? reportNames[id] || id : id.replaceAll('_',' '); }
 function statusLabel(value:string|null|undefined,zh:boolean) { return value ? (zh ? states[value] || value : value) : '—'; }
