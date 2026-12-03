@@ -192,3 +192,69 @@ def fetch_intraday_reference(symbol: str, *, now=None) -> dict:
         interval="5m", auto_adjust=False, prepost=False, timeout=15,
     )
     return intraday_reference(data, opened, closed, now=context.market_local_time)
+
+
+def compare_hk_repair_reference(symbol, candidate):
+    """Bounded raw OHLCV corroboration; never establishes strategy eligibility."""
+    import os
+    import re
+    import time
+    import requests
+    from datetime import timedelta
+
+    if not re.fullmatch(r"[0-9]{4}\.HK", symbol):
+        return {"status": "identity_unverified"}
+    flags = candidate.get("Repaired?")
+    if flags is None or not flags.eq(True).any():
+        return {"status": "repair_scope_unverified"}
+    rows = candidate.loc[flags.eq(True)]
+    if len(rows) != 1:
+        return {"status": "repair_scope_unverified"}
+    day = rows.index[0].date()
+    key = os.getenv("DATACEDAR_KEY", "").strip()
+    if not key:
+        return {"status": "reference_unavailable"}
+    global _datacedar_last_call
+    sid = "hkex:" + symbol[:4]
+    with _datacedar_lock:
+        time.sleep(max(0., 3. - (time.monotonic() - _datacedar_last_call)))
+        try:
+            response = requests.get(
+                f"https://api.datacedar.com/v3/stocks/{sid}/bars",
+                headers={"Authorization": "Bearer " + key},
+                params={"timeframe": "1d", "adjustment": "raw", "order": "asc",
+                        "start": str(day-timedelta(days=4)),
+                        "end": str(day+timedelta(days=4)), "limit": 20},
+                timeout=15, allow_redirects=False)
+        except requests.RequestException:
+            return {"status": "reference_unavailable"}
+        finally:
+            _datacedar_last_call = time.monotonic()
+    if response.status_code != 200:
+        return {"status": "rate_limited" if response.status_code == 429 else "reference_unavailable"}
+    try:
+        payload = response.json()
+        meta = payload["meta"]
+        if (meta["sid"] != sid or meta["currency"] != "HKD" or
+                meta["timezone"] != "Asia/Hong_Kong" or meta["daily_mode"] != "session"):
+            return {"status": "identity_unverified"}
+        matches = [b for b in payload["data"] if b.get("exchange_date") == str(day)]
+        if len(matches) != 1:
+            return {"status": "reference_session_missing"}
+        bar = matches[0]
+        if bar.get("adjustment") != "raw":
+            return {"status": "reference_basis_unverified"}
+        require_complete_ohlcv(pd.DataFrame([{**bar, "date": str(day)}]))
+        providers = bar.get("providers")
+        if not isinstance(providers, list) or not all(isinstance(x, str) for x in providers):
+            return {"status": "reference_source_unverified"}
+        prices = all(abs(float(bar[col.lower()])-float(rows.iloc[0][col])) <= 0.0001
+                     for col in ("Open", "High", "Low", "Close"))
+        volume = float(bar["volume"]) == float(rows.iloc[0]["Volume"])
+        independent = len(set(providers)) >= 2 and not any("yahoo" in p.lower() for p in providers)
+        return {"status": ("raw_match_basis_unverified" if independent else "raw_match_source_overlap")
+                if prices and volume else "reference_mismatch",
+                "session": str(day), "providers": providers[:10],
+                "price_basis": "raw", "strategy_eligible": False}
+    except (KeyError, TypeError, ValueError, OverflowError, IndexError):
+        return {"status": "reference_invalid"}
