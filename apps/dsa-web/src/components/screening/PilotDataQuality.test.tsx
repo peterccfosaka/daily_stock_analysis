@@ -25,3 +25,10 @@ describe('PilotDataQuality',()=>{
     expect(screen.getByRole('alert')).toHaveTextContent('Invalid');
   });
 });
+
+it.each([false,true])('keeps repaired HK records reference only (zh=%s)',(zh)=>{
+  render(<PilotDataQuality report={{...report,status:'partial_data',data_quality_status:'Invalid',strategy_eligible:false,data_recovery:[{symbol:'0316.HK',status:'Provisional',reason:'repair_basis_unverified',repaired_bars:1,strategy_eligible:false}]}} historical={false} zh={zh}/>);
+  expect(screen.getByRole('alert')).toHaveTextContent('0316.HK');
+  expect(screen.getByRole('alert')).toHaveTextContent(zh?'價格基準未核實':'price basis unverified');
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+});
