@@ -1,0 +1,40 @@
+type HistoricalRow = {symbol:string; score:number; bar_date:string; raw_close?:number};
+export type PilotQualityReport = {
+  status:string;
+  data_quality_status?:'Verified'|'Provisional'|'Stale'|'Invalid';
+  strategy_eligible?:boolean;
+  data_session_date?:string|null;
+  created_at:number;
+  last_verified_analysis?:{
+    data_session_date:string;
+    created_at?:number;
+    candidates:HistoricalRow[];
+    watchlist:HistoricalRow[];
+    strategy_eligible:false;
+  };
+};
+
+export default function PilotDataQuality({report,historical,zh}:{
+  report:PilotQualityReport; historical:boolean; zh:boolean;
+}){
+  const eligible=!historical&&report.status==='complete'&&report.data_quality_status==='Verified'&&report.strategy_eligible===true;
+  const state=historical?'Stale':eligible?'Verified':report.data_quality_status==='Stale'?'Stale':report.data_quality_status==='Provisional'?'Provisional':'Invalid';
+  const labels={Verified:'已驗證',Stale:'歷史資料／待更新',Provisional:'臨時參考',Invalid:'未驗證／資料不足'};
+  const prior=report.last_verified_analysis;
+  const date=prior?.data_session_date??report.data_session_date;
+  const updated=prior?.created_at??report.created_at;
+  return <aside role={eligible?'status':'alert'} className="min-w-0 space-y-2 rounded-xl border border-border p-3 text-sm">
+    <h3 className="font-semibold">{zh?'數據品質':'Data quality'} · {zh?labels[state]:state}</h3>
+    <p>{zh?'數據來源：Yahoo Finance 日線（原始及調整價格）':'Source: Yahoo Finance daily bars (raw and adjusted prices)'}</p>
+    <p>{zh?'分析交易日：':'Analysis session: '}{date??'—'} · {zh?'紀錄時間：':'Record time: '}{Number.isFinite(updated)?new Date(updated*1000).toLocaleString(zh?'zh-HK':'en-GB'):'—'}</p>
+    <p>{eligible?(zh?'已通過完整性及交易日檢查；並非買入指示。':'Passed completeness and session checks; not a buy instruction.'):(zh?'只供參考。禁止從此結果提交新分析或匯出新候選名單。':'Reference only. New analysis and candidate export are disabled for this result.')}</p>
+    {prior&&<div className="space-y-2">
+      <h4 className="font-medium">{zh?'上一次有效分析（唯讀）':'Last verified analysis (read only)'}</h4>
+      <p>{zh?'歷史評分保持不變，不代表目前合格。':'Historical scores are unchanged and do not indicate current qualification.'}</p>
+      <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">{zh?'股票':'Symbol'}</th><th>{zh?'歷史評分':'Historical score'}</th><th>{zh?'交易日':'Session'}</th><th>{zh?'分類':'Category'}</th></tr></thead><tbody>
+      {[...prior.candidates.map(row=>({row,watch:false})),...prior.watchlist.map(row=>({row,watch:true}))].map(({row,watch})=><tr key={row.symbol+String(watch)} className="border-t border-border"><td className="p-2">{row.symbol}</td><td>{row.score}</td><td>{row.bar_date}</td><td>{watch?(zh?'歷史觀察':'Historical watch'):(zh?'歷史候選':'Historical candidate')}</td></tr>)}
+      </tbody></table></div>
+      {!prior.candidates.length&&!prior.watchlist.length&&<p>{zh?'歷史分析沒有候選股票。':'No historical candidates.'}</p>}
+    </div>}
+  </aside>;
+}
