@@ -442,6 +442,7 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc)
             expected = expected_session(request.market, now)
+            from src.services.screening.data_quality import compare_hk_repair_reference
             recovery = []
             def individual(ticker, repair=False):
                 return yf.Ticker(ticker).history(period="3mo", interval="1d",
@@ -449,7 +450,7 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
             result = scan(request.market, POOLS[request.market], request.limit, strategy=mode,
                           now=now, downloader=guarded_download(request.market, expected, yf.download,
                               individual=individual, repair=lambda ticker: individual(ticker, True),
-                              audit=recovery))
+                              audit=recovery, crosscheck=compare_hk_repair_reference))
             result.update(run_id=run_id, mode=request.mode, created_at=time.time(),
                           data_recovery=recovery)
             previous = None
