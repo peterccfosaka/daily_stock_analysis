@@ -16,7 +16,7 @@ export default function ShortlinePilot(){
  const [layout,setLayout]=useState<'cards'|'table'>('cards');
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const refresh=useCallback(async()=>{try{setHistory((await apiClient.get<Report[]>(base+'/history')).data)}catch{setError('Unable to load HK/US history.')}},[]);
+ const refresh=useCallback(async()=>{try{const {data}=await apiClient.get<Report[]>(base+'/history');if(!Array.isArray(data)){setHistory([]);setError('Unable to load HK/US history: invalid response.');return;}setHistory(data.filter(r=>r&&typeof r.run_id==='string'&&typeof r.market==='string'&&Array.isArray(r.candidates)&&Array.isArray(r.watchlist)))}catch{setError('Unable to load HK/US history.')}},[]);
  useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
    if(!task)return;
