@@ -292,3 +292,46 @@ def test_hk_recovery_budget(monkeypatch):
     assert fetch([str(i) for i in range(10)]).empty
     assert fetch(["extra"]).empty
     assert retry.call_count + repair.call_count == 6
+
+
+@pytest.mark.parametrize("providers,open_price,expected", [
+    (["LSEG","Stock Analysis"], 10., "raw_match_basis_unverified"),
+    (["LSEG","Yahoo Finance"], 10., "raw_match_source_overlap"),
+    (["LSEG","Stock Analysis"], 10.5, "reference_mismatch"),
+])
+def test_hk_reference_corroboration_never_promotes(monkeypatch, providers, open_price, expected):
+    import requests
+    from types import SimpleNamespace
+    from src.services.screening import data_quality as dq
+    monkeypatch.setenv("DATACEDAR_KEY", "test")
+    monkeypatch.setattr(dq, "_datacedar_last_call", 0.)
+    candidate = bars().iloc[:1].assign(**{"Repaired?": True})
+    def get(url, **kwargs):
+        assert url.endswith("/hkex:0316/bars")
+        assert kwargs["params"]["adjustment"] == "raw"
+        assert kwargs["allow_redirects"] is False
+        return SimpleNamespace(status_code=200, json=lambda: {
+            "meta": {"sid":"hkex:0316", "currency":"HKD", "timezone":"Asia/Hong_Kong", "daily_mode":"session"},
+            "data": [{"exchange_date":"2026-12-01","adjustment":"raw","providers":providers,
+                      "open":open_price,"high":12.,"low":9.,"close":11.,"volume":100}]})
+    monkeypatch.setattr(requests,"get",get)
+    result = dq.compare_hk_repair_reference("0316.HK",candidate)
+    assert result["status"] == expected
+    assert result["strategy_eligible"] is False
+
+
+def test_hk_reference_429_stops_additional_calls(monkeypatch):
+    from src import shortline_data_guard as guard
+    from unittest.mock import Mock
+    frame = pd.DataFrame({"Open":10., "High":12., "Low":9., "Close":11.,
+                         "Adj Close":11., "Volume":100, "Repaired?":True},
+                         index=pd.bdate_range("2026-10-01",periods=40))
+    monkeypatch.setattr(guard,"get_trading_dates",lambda *a:frame.index)
+    crosscheck = Mock(return_value={"status":"rate_limited"})
+    audit=[]
+    result=guard.guarded_download("hk",frame.index[-1].date(),
+        lambda *a,**kw:pd.DataFrame(), individual=lambda _:pd.DataFrame(),
+        repair=lambda _:frame, audit=audit, crosscheck=crosscheck)(["0316.HK","0762.HK"])
+    assert result.empty
+    assert crosscheck.call_count == 1
+    assert all(not row["strategy_eligible"] for row in audit)
