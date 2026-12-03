@@ -19,10 +19,11 @@ def expected_session(market, now=None):
     return context.effective_daily_bar_date
 
 
-def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None):
+def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None, crosscheck=None):
     """Recover missing HK histories without admitting repaired prices."""
     records = audit if audit is not None else []
     budget = 6
+    reference_budget = 2
 
     def validate(data, ticker, single):
         if isinstance(data.columns, pd.MultiIndex):
@@ -47,7 +48,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
         return frame
 
     def download(batch, **kwargs):
-        nonlocal budget
+        nonlocal budget, reference_budget
         if expected is None:
             raise ValueError("pilot calendar unavailable")
         try:
@@ -85,6 +86,14 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
                 flags = candidate.get("Repaired?")
                 entry.update(status="Provisional", reason="repair_basis_unverified",
                              repaired_bars=int(flags.eq(True).sum()) if flags is not None else None)
+                if reference_budget > 0 and crosscheck is not None:
+                    reference_budget -= 1
+                    try:
+                        entry["reference"] = crosscheck(ticker, candidate)
+                        if entry["reference"].get("status") == "rate_limited":
+                            reference_budget = 0
+                    except Exception:
+                        entry["reference"] = {"status": "reference_unavailable"}
                 # Deliberately no insertion into frames: price basis remains unverified.
             except Exception:
                 entry["reason"] = "repair_failed"
