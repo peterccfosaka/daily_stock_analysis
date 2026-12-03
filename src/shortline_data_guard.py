@@ -19,37 +19,75 @@ def expected_session(market, now=None):
     return context.effective_daily_bar_date
 
 
-def guarded_download(market, expected, downloader):
-    """Reject incomplete raw/adjusted histories before the frozen scanner."""
+def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None):
+    """Recover missing HK histories without admitting repaired prices."""
+    records = audit if audit is not None else []
+    budget = 6
+
+    def validate(data, ticker, single):
+        if isinstance(data.columns, pd.MultiIndex):
+            frame = data[ticker].copy()
+        elif single:
+            frame = data.copy()
+        else:
+            raise ValueError("missing ticker")
+        dates = pd.DatetimeIndex(pd.to_datetime(
+            frame.index.astype(str).str[:10], format="%Y-%m-%d"))
+        frame.index = dates
+        frame = frame.loc[dates.date <= expected].tail(40)
+        require_complete_ohlcv(frame)
+        adjusted = pd.to_numeric(frame["Adj Close"], errors="coerce")
+        if not adjusted.map(lambda x: pd.notna(x) and 0 < x < float("inf")).all():
+            raise ValueError("invalid adjusted close")
+        if len(frame) < 26 or frame.index[-1].date() != expected:
+            raise ValueError("incomplete session history")
+        sessions = get_trading_dates(market, frame.index[0].date(), expected)
+        if sessions is None or not frame.index.equals(sessions):
+            raise ValueError("missing sessions")
+        return frame
+
     def download(batch, **kwargs):
+        nonlocal budget
         if expected is None:
             raise ValueError("pilot calendar unavailable")
-        data = downloader(batch, **kwargs)
+        try:
+            data = downloader(batch, **kwargs)
+        except Exception:
+            if market != "hk" or individual is None:
+                raise
+            data = pd.DataFrame()
         frames = {}
         for ticker in batch:
             try:
-                if isinstance(data.columns, pd.MultiIndex):
-                    frame = data[ticker].copy()
-                elif len(batch) == 1:
-                    frame = data.copy()
-                else:
-                    continue
-                dates = pd.DatetimeIndex(pd.to_datetime(
-                    frame.index.astype(str).str[:10], format="%Y-%m-%d"))
-                frame.index = dates
-                frame = frame.loc[dates.date <= expected].tail(40)
-                require_complete_ohlcv(frame)
-                adjusted = pd.to_numeric(frame["Adj Close"], errors="coerce")
-                if not adjusted.map(lambda x: pd.notna(x) and 0 < x < float("inf")).all():
-                    continue
-                if len(frame) < 26 or frame.index[-1].date() != expected:
-                    continue
-                sessions = get_trading_dates(market, frame.index[0].date(), expected)
-                if sessions is None or not frame.index.equals(sessions):
-                    continue
-                frames[ticker] = frame
-            except (ValueError, TypeError, KeyError, OverflowError, IndexError):
+                frames[ticker] = validate(data, ticker, len(batch) == 1)
                 continue
+            except (ValueError, TypeError, KeyError, OverflowError, IndexError):
+                pass
+            if market != "hk" or individual is None or budget <= 0:
+                continue
+            budget -= 1
+            entry = {"symbol": ticker, "status": "Invalid",
+                     "reason": "individual_retry_failed", "strategy_eligible": False}
+            records.append(entry)
+            try:
+                raw = individual(ticker)
+                frames[ticker] = validate(raw, ticker, True)
+                entry.update(status="Verified", reason="individual_retry",
+                             strategy_eligible=True)
+                continue
+            except Exception:
+                pass
+            if repair is None or budget <= 0:
+                continue
+            budget -= 1
+            try:
+                candidate = validate(repair(ticker), ticker, True)
+                flags = candidate.get("Repaired?")
+                entry.update(status="Provisional", reason="repair_basis_unverified",
+                             repaired_bars=int(flags.eq(True).sum()) if flags is not None else None)
+                # Deliberately no insertion into frames: price basis remains unverified.
+            except Exception:
+                entry["reason"] = "repair_failed"
         return pd.concat(frames, axis=1) if frames else pd.DataFrame()
     return download
 
