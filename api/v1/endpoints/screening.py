@@ -442,9 +442,16 @@ def pilot_start(request: PilotRequest, config: Config = Depends(get_config_dep))
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc)
             expected = expected_session(request.market, now)
+            recovery = []
+            def individual(ticker, repair=False):
+                return yf.Ticker(ticker).history(period="3mo", interval="1d",
+                    auto_adjust=False, repair=repair, prepost=False, timeout=15)
             result = scan(request.market, POOLS[request.market], request.limit, strategy=mode,
-                          now=now, downloader=guarded_download(request.market, expected, yf.download))
-            result.update(run_id=run_id, mode=request.mode, created_at=time.time())
+                          now=now, downloader=guarded_download(request.market, expected, yf.download,
+                              individual=individual, repair=lambda ticker: individual(ticker, True),
+                              audit=recovery))
+            result.update(run_id=run_id, mode=request.mode, created_at=time.time(),
+                          data_recovery=recovery)
             previous = None
             with closing(_pilot_db(config)) as db:
                 for (payload,) in db.execute(
