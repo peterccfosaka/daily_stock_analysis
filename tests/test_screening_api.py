@@ -1979,12 +1979,17 @@ class ScreeningOpportunitiesApiTestCase(unittest.TestCase):
         provider = screening_service.DsaEastMoneyHotspotProvider()
         observed_timeouts: List[float] = []
 
+        # Advance a controlled clock rather than depend on CI runner scheduling.
+        now = 100.0
+
         def record_remaining(value: Any) -> Any:
+            nonlocal now
             observed_timeouts.append(provider._akshare_timeout_seconds())
-            time.sleep(0.005)
+            now += 0.005
             return value
 
         with (
+            patch("src.services.screening_service.time.monotonic", side_effect=lambda: now),
             patch.dict(os.environ, {"SCREENING_HOTSPOT_CALL_TIMEOUT_SEC": "0.25"}, clear=False),
             patch.object(provider, "_find_board_change", side_effect=lambda _topic: record_remaining({})),
             patch.object(provider, "_is_industry_hotspot", side_effect=lambda _topic: record_remaining(False)),
