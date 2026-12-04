@@ -74,32 +74,49 @@ def parse_notice(html, ticker, kind):
         return None
 
 
-class EvidenceLookup:
-    """Per-scan request budget, rate limit and positive/negative memory cache."""
-    def __init__(self, discover, *, get=requests.get, sleep=time.sleep,
-                 clock=time.monotonic, max_symbols=3, max_requests=6):
-        self.discover = discover
-        self.get = get
+class RequestBudget:
+    """Shared per-scan request budget for discovery and verification."""
+    def __init__(self, *, max_requests=6, sleep=time.sleep, clock=time.monotonic):
+        self.remaining = max_requests
         self.sleep = sleep
         self.clock = clock
-        self.max_symbols = max_symbols
-        self.remaining = max_requests
-        self.symbols = set()
-        self.cache = {}
         self.last_request = None
         self.blocked = False
 
-    def _fetch(self, url):
-        if self.blocked or self.remaining <= 0 or not official_url(url):
-            return None
+    def acquire(self):
+        if self.blocked or self.remaining <= 0:
+            return False
         if self.last_request is not None:
-            self.sleep(max(0, 3 - (self.clock() - self.last_request)))
+            delay = max(0, 3 - (self.clock() - self.last_request))
+            if delay:
+                self.sleep(delay)
         self.remaining -= 1
         self.last_request = self.clock()
+        return True
+
+    def observe(self, status):
+        if status == 429:
+            self.blocked = True
+
+
+class EvidenceLookup:
+    """Per-scan request budget, rate limit and positive/negative memory cache."""
+    def __init__(self, discover, *, get=requests.get, sleep=time.sleep,
+                 clock=time.monotonic, max_symbols=3, max_requests=6, budget=None):
+        self.discover = discover
+        self.get = get
+        self.max_symbols = max_symbols
+        self.budget = budget if budget is not None else RequestBudget(
+            max_requests=max_requests, sleep=sleep, clock=clock)
+        self.symbols = set()
+        self.cache = {}
+
+    def _fetch(self, url):
+        if not official_url(url) or not self.budget.acquire():
+            return None
         try:
             with self.get(url, timeout=(4, 8), allow_redirects=False, stream=True) as response:
-                if response.status_code == 429:
-                    self.blocked = True
+                self.budget.observe(response.status_code)
                 if response.status_code != 200:
                     return None
                 if "text/html" not in response.headers.get("Content-Type", "").lower():
@@ -117,7 +134,7 @@ class EvidenceLookup:
         key = (ticker, day)
         if key in self.cache:
             return deepcopy(self.cache[key])
-        if self.blocked or not re.fullmatch(r"\d{4}\.HK", ticker):
+        if self.budget.blocked or self.budget.remaining <= 0 or not re.fullmatch(r"\d{4}\.HK", ticker):
             return None
         if ticker not in self.symbols and len(self.symbols) >= self.max_symbols:
             return None
@@ -196,22 +213,14 @@ class HKEXDiscovery:
     """
     endpoint = "https://www1.hkexnews.hk/search/titleSearchServlet.do"
 
-    def __init__(self, *, get=requests.get, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, *, get=requests.get, sleep=time.sleep, clock=time.monotonic, budget=None):
         self.get = get
-        self.sleep = sleep
-        self.clock = clock
-        self.remaining = 6
-        self.last = None
-        self.blocked = False
+        self.budget = budget if budget is not None else RequestBudget(sleep=sleep, clock=clock)
 
     def _search(self, ticker, day, kind):
-        if self.blocked or self.remaining <= 0:
-            return None
         target = date.fromisoformat(day)
-        if self.last is not None:
-            self.sleep(max(0, 3 - (self.clock() - self.last)))
-        self.remaining -= 1
-        self.last = self.clock()
+        if not self.budget.acquire():
+            return None
         title = "TRADING HALT" if kind == "halt" else "RESUMPTION OF TRADING"
         end = target if kind == "halt" else min(target + timedelta(days=14), date.today())
         params = dict(sortDir=0, sortByOptions="DateTime", category=0,
@@ -221,8 +230,7 @@ class HKEXDiscovery:
         try:
             with self.get(self.endpoint, params=params, timeout=(4,8),
                           allow_redirects=False, stream=True) as response:
-                if response.status_code == 429:
-                    self.blocked = True
+                self.budget.observe(response.status_code)
                 if response.status_code != 200:
                     return None
                 raw = bytearray()
@@ -269,4 +277,6 @@ def build_lookup(database_path):
     if os.environ.get("DSA_HKEX_DISCOVERY_ENABLED", "").lower() != "true":
         return None
     path = Path(database_path).resolve().parent / "hkex_suspension_cache.sqlite3"
-    return EvidenceLookup(PersistentEvidence(path, HKEXDiscovery())).lookup
+    budget = RequestBudget()
+    discovery = HKEXDiscovery(budget=budget)
+    return EvidenceLookup(PersistentEvidence(path, discovery), budget=budget).lookup
