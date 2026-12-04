@@ -134,3 +134,50 @@ def test_dynamic_evidence_never_promotes(monkeypatch):
     assert audit[0]["status"] == "Confirmed Suspension"
     assert audit[0]["strategy_eligible"] is False
     pd.testing.assert_frame_equal(frame,before)
+
+
+def test_shared_budget_across_discovery_and_downloads():
+    from src.services.screening.hkex_suspension import RequestBudget
+    now = [100.0]
+    starts = []
+    def sleep(seconds):
+        now[0] += seconds
+    def get(url, **kwargs):
+        starts.append(now[0])
+        if url == HKEXDiscovery.endpoint:
+            title = kwargs["params"]["title"]
+            link = HALT if title == "TRADING HALT" else RESUME
+            return Response(json.dumps({"result":[{"STOCK_CODE":"00017","TITLE":title,"FILE_LINK":link}]}))
+        return Response(H if url == HALT else R)
+    budget = RequestBudget(max_requests=4, sleep=sleep, clock=lambda:now[0])
+    discovery = HKEXDiscovery(get=get, budget=budget)
+    lookup = EvidenceLookup(discovery, get=get, budget=budget)
+    assert lookup.lookup(TICKER, DAY)["verified"] is True
+    assert starts == [100.0,103.0,106.0,109.0]
+    assert budget.remaining == 0
+    assert lookup.lookup("0316.HK", DAY) is None
+    assert len(starts) == 4
+
+
+@pytest.mark.parametrize("source", ["discovery", "notice"])
+def test_shared_429_blocks_both_request_paths(source):
+    from src.services.screening.hkex_suspension import RequestBudget
+    get = Mock(return_value=Response(status=429))
+    budget = RequestBudget(sleep=Mock())
+    discovery = HKEXDiscovery(get=get, budget=budget)
+    lookup = EvidenceLookup(discovery, get=get, budget=budget)
+    if source == "discovery":
+        assert discovery(TICKER, DAY) == (None,None)
+    else:
+        assert lookup._fetch(HALT) is None
+    assert budget.blocked
+    assert lookup._fetch(HALT) is None
+    assert discovery(TICKER, DAY) == (None,None)
+    assert get.call_count == 1
+
+
+def test_build_lookup_uses_one_shared_budget(monkeypatch, tmp_path):
+    monkeypatch.setenv("DSA_HKEX_DISCOVERY_ENABLED", "true")
+    lookup = build_lookup(tmp_path / "stock_analysis.db").__self__
+    assert lookup.budget is lookup.discover.discover.budget
+    assert lookup.budget.remaining == 6
