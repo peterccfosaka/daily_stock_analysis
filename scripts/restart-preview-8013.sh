@@ -17,7 +17,7 @@ for p in data logs home cache screening; do [[ -d "$RUNTIME/$p" && ! -L "$RUNTIM
 exec 9>"$RUNTIME/restart.lock"
 flock -n 9 || { echo "Another restart is active"; exit 1; }
 clean=(env -i "PATH=$PATH" "HOME=$RUNTIME/home" "XDG_CACHE_HOME=$RUNTIME/cache" "ENV_FILE=$ENV" "PYTHONNOUSERSITE=1" "DSA_RUNTIME_SCHEDULER_SUPPRESS_START=true" "DSA_CLI_SCHEDULER_OWNS_SCHEDULE=true" "LITELLM_LOCAL_MODEL_COST_MAP=True")
-"$PY" - <<'PY'
+"${clean[@]}" "$PY" - <<'PY'
 import hashlib,json,socket,sqlite3
 from pathlib import Path
 from contextlib import closing
@@ -28,7 +28,13 @@ assert (runtime/"preview.env").read_text().splitlines()==[x.format(runtime=runti
 with socket.socket() as s:
     s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
     s.bind(("0.0.0.0",8013))
+from src.config import get_config
+from src.auth import is_auth_enabled
 from src.shortline_research_view import dashboard
+cfg=get_config()
+assert Path(cfg.database_path).resolve()==runtime/"data/stock_analysis.db"
+assert Path(cfg.log_dir).resolve()==runtime/"logs"
+assert cfg.screening_enabled and not cfg.schedule_enabled and not cfg.bot_enabled and is_auth_enabled()
 for name in ("stock_analysis.db","shortline_history.sqlite3"):
     p=runtime/"data"/name
     assert p.is_file() and not p.is_symlink(), f"Missing or unsafe database: {name}"
