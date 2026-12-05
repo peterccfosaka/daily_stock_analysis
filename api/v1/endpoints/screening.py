@@ -541,6 +541,10 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         active = queue.get_task(_pilot_analysis) if _pilot_analysis else None
         if active and active.status in _ACTIVE:
             raise api_error(409, "pilot_busy", "One analysis is already running.")
+        from src.shortline_ai_preflight import provider_preflight
+        blocked = provider_preflight(config)
+        if blocked is not None:
+            raise api_error(503, blocked, "Pilot AI analysis is unavailable until provider and runtime safety checks pass.")
         from src.shortline_budget_v21 import reserve_submission
         # Persist the slot before dispatch, including if dispatch later fails.
         # This bounds requests from this entry across process restarts.
