@@ -1,0 +1,81 @@
+name: Screening full pool live acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-full-pool-live.yml'
+permissions:
+  contents: read
+concurrency:
+  group: screening-full-pool-v21
+  cancel-in-progress: true
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DSA_HKEX_DISCOVERY_ENABLED: 'false'
+      SCHEDULE_ENABLED: 'false'
+      SCHEDULE_RUN_IMMEDIATELY: 'false'
+      DSA_RUNTIME_SCHEDULER_SUPPRESS_START: 'true'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen strategy
+        run: git diff --exit-code b7e34188c6dd1c0979bfbeaedfe3a69667a52068 HEAD -- tools/shortline/ reports/ strategies/ src/services/screening/strategies/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt scipy scikit-learn
+      - name: Full HK and US read-only acceptance
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          import yfinance as yf
+          from tools.shortline.hk_us_pullback import POOLS, scan
+          from src.shortline_data_guard import expected_session, guarded_download, finalize_report, verified
+          failures = []
+          for market in ("hk", "us"):
+              try:
+                  now = datetime.now(timezone.utc)
+                  expected = expected_session(market, now)
+                  if expected is None:
+                      raise RuntimeError("calendar unavailable")
+                  audit = []
+                  calls = {"batch":0,"individual":0,"repair":0}
+                  def batch(tickers, **kwargs):
+                      calls["batch"] += 1
+                      return yf.download(tickers, **kwargs)
+                  def individual(ticker, repair=False):
+                      calls["repair" if repair else "individual"] += 1
+                      return yf.Ticker(ticker).history(period="3mo",interval="1d",auto_adjust=False,repair=repair,prepost=False,timeout=15)
+                  raw = scan(market, POOLS[market], 5, now=now,
+                      downloader=guarded_download(market,expected,batch,
+                          individual=individual,repair=lambda t:individual(t,True),audit=audit))
+                  final = finalize_report(raw,expected)
+                  count = raw["valid_data_count"]
+                  total = raw["universe_size"]
+                  complete = verified(final, expected)
+                  safe = (total == len(set(POOLS[market])) == 60 and 0 <= count <= total
+                      and calls["batch"] <= 6 and calls["individual"]+calls["repair"] <= 6
+                      and all(x.get("strategy_eligible") is False for x in audit if x.get("status") != "Verified")
+                      and (complete or (not final["strategy_eligible"] and not final["candidates"] and not final["watchlist"])))
+                  print(json.dumps({"market":market,"expected":str(expected),"universe":total,
+                      "valid":count,"status":final["data_quality_status"],"strategy_eligible":final["strategy_eligible"],
+                      "candidate_count":len(final["candidates"]),"watchlist_count":len(final["watchlist"]),
+                      "bar_date_counts":raw["bar_date_counts"],"data_failures":raw["data_failures"],
+                      "recovery":audit,"calls":calls,"safety_pass":safe,"complete_data":complete,
+                      "scope":"read-only engine acceptance; no paid crosscheck or dynamic HKEX discovery"},ensure_ascii=False,default=str),flush=True)
+                  if not safe or not complete:
+                      failures.append(market)
+              except Exception as exc:
+                  print(json.dumps({"market":market,"error":type(exc).__name__,"detail":str(exc)[:300]}),flush=True)
+                  failures.append(market)
+          if failures:
+              raise SystemExit("Incomplete live acceptance: "+", ".join(failures))
+          PY
