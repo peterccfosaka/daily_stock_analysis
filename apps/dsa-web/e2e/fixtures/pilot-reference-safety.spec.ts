@@ -142,6 +142,7 @@ test('pilot labels switch without changing request identifiers or safety state',
  await expect(tc.getByRole('option',{name:'自動策略',exact:true})).toHaveCount(1);
  await expect(tc.getByText(/股票池市況：防守/)).toBeVisible();
  await expect(tc.getByRole('button',{name:/自動策略.*部分數據/})).toBeVisible();
- await expect(tc.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+ await expect(tc.getByRole('button',{name:'匯出 CSV',exact:true})).toBeDisabled();
+ await expect(tc.getByRole('button',{name:'執行港美股篩選',exact:true})).toBeVisible();
  expect(requests).toEqual([{market:'hk',mode:'auto',limit:5}]);
 });
