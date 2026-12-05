@@ -162,3 +162,51 @@ test('pilot labels switch without changing request identifiers or safety state',
  await expect(tc.getByRole('heading',{name:/UNKNOWN.HK/})).toBeVisible();
  expect(requests).toEqual([{market:'hk',mode:'auto',limit:5}]);
 });
+
+
+for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
+ test(`AI research history stays read only at ${viewport.width}x${viewport.height}`,async({page})=>{
+  const writes:string[]=[];
+  let historyReads=0;
+  const records=[{run_id:'a'.repeat(32),symbol:'0700.HK',created_at:1796250000,status:'complete',read_only:true,
+   report:{status:'deterministic_fallback',market:'hk',bar_date:'2026-12-04',strategy:'shrink_pullback_pilot',
+    metrics:{raw_close:400,score:62},observations:['research_limitations'],news_status:'metadata_available',
+    provider_status:{tavily:'metadata_available',gemini:'output_rejected'},
+    evidence:[{id:'N1',title:'Tencent results fixture',domain:'reuters.com',reported_published_at:'2026-12-04T12:00:00+00:00'}]}},
+    {run_id:'b'.repeat(32),symbol:'NVDA',created_at:1796240000,status:'failed',read_only:true,report:null}];
+  await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+  await page.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(!path.startsWith('/api/'))return route.continue();
+   if(route.request().method()!=='GET'&&path.includes('/pilot/'))writes.push(path);
+   let json:unknown={items:[],total:0};
+   if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+   else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+   else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+   else if(path.endsWith('/pilot/history'))json=[];
+   else if(path.endsWith('/pilot/ai-history')){historyReads++;json=records;}
+   return route.fulfill({json});
+  });
+  await page.setViewportSize(viewport);
+  test.setTimeout(60000);
+  await page.goto('/screening');
+  const en=page.getByRole('region',{name:'AI research history',exact:true});
+  await expect(en).toBeVisible({timeout:20000});
+  expect(historyReads).toBe(0);
+  await en.getByRole('button',{name:'Load saved research',exact:true}).click();
+  await en.getByText(/0700.HK Tencent · Saved/).click();
+  await expect(en.getByText(/Deterministic summary \(not AI output\)/)).toBeVisible();
+  await expect(en.getByText(/Tencent results fixture/)).toBeVisible();
+  await expect(en.getByText(/not independently verified/)).toBeVisible();
+  await expect(en.getByText(/NVDA NVIDIA · Failed/)).toBeVisible();
+  await expect(en.getByText('400',{exact:true})).toBeVisible();
+  await expect(en.getByText('62',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Switch UI language'}).click();
+  const tc=page.getByRole('region',{name:'AI 研究歷史',exact:true});
+  await expect(tc.getByText(/0700.HK 騰訊控股 · 已保存/)).toBeVisible();
+  await expect(tc.getByText(/程式摘要（非 AI 結果）/)).toBeVisible();
+  await expect(tc.getByText(/未經獨立核實/)).toBeVisible();
+  expect(historyReads).toBe(1);
+  expect(writes).toEqual([]);
+ });
+}
