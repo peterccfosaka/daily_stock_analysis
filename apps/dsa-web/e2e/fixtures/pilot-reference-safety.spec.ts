@@ -120,7 +120,8 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
 
 test('pilot labels switch without changing request identifiers or safety state', async ({page})=>{
  const requests:unknown[]=[];
- const report={run_id:'language-pilot',market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-04',created_at:1796250000,valid_data_count:57,universe_size:60,pool_regime:'defensive',selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-04'};
+ const row={symbol:'0700.HK',strategy:'shrink_pullback_pilot',score:61,raw_close:400,bar_date:'2026-12-04',adjusted_ma5:400,adjusted_ma10:399,adjusted_ma20:398,volume_ratio_prior20:0.8,daily_volatility_pct:2,signal:'watch',unmet_conditions:['pullback_outside_band']};
+ const report={run_id:'language-pilot',market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-04',created_at:1796250000,valid_data_count:57,universe_size:60,pool_regime:'defensive',selected_fallback:null,candidates:[],watchlist:[row,{...row,symbol:'UNKNOWN.HK'}],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-04'};
  await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
@@ -142,6 +143,11 @@ test('pilot labels switch without changing request identifiers or safety state',
  await expect(en.getByText(/Pool Regime: Defensive/)).toBeVisible();
  await expect(en.getByRole('button',{name:/Auto Strategy.*Partial Data/})).toBeVisible();
  await expect(en.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+ await expect(en.getByText('Tencent',{exact:true})).toBeVisible();
+ await expect(en.getByRole('heading',{name:/UNKNOWN.HK/})).toBeVisible();
+ await en.getByRole('button',{name:'Table',exact:true}).click();
+ await expect(en.getByText('Tencent',{exact:true})).toBeVisible();
+ await expect(en.getByRole('cell',{name:'UNKNOWN.HK',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Switch UI language'}).click();
  const tc=page.getByRole('region',{name:'港美股短線選股',exact:true});
  await expect(tc.getByRole('option',{name:'自動策略',exact:true})).toHaveCount(1);
@@ -149,5 +155,10 @@ test('pilot labels switch without changing request identifiers or safety state',
  await expect(tc.getByRole('button',{name:/自動策略.*部分數據/})).toBeVisible();
  await expect(tc.getByRole('button',{name:'匯出 CSV',exact:true})).toBeDisabled();
  await expect(tc.getByRole('button',{name:'執行港美股篩選',exact:true})).toBeVisible();
+ await expect(tc.getByText('騰訊控股',{exact:true})).toBeVisible();
+ await expect(tc.getByRole('cell',{name:'UNKNOWN.HK',exact:true})).toBeVisible();
+ await tc.getByRole('button',{name:'卡片',exact:true}).click();
+ await expect(tc.getByText('騰訊控股',{exact:true})).toBeVisible();
+ await expect(tc.getByRole('heading',{name:/UNKNOWN.HK/})).toBeVisible();
  expect(requests).toEqual([{market:'hk',mode:'auto',limit:5}]);
 });
