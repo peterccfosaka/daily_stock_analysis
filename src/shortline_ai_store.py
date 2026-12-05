@@ -11,6 +11,8 @@ from src.shortline_data_guard import expected_session
 from src.shortline_ai_worker import run_research
 
 from src.shortline_issuer_aliases import ISSUERS
+from src.shortline_budget_v21 import reserve_submission_in_transaction
+from src.shortline_provider_budget import provider_available_in_transaction
 
 
 def _schema(db):
@@ -33,7 +35,8 @@ def run_saved_research(path: Path, run_id: str, symbol: str, *,
                        gemini_key: str, tavily_key: str, model: str, clock=None):
     """Read the saved run, claim once, use the bounded worker, persist the result.
 
-    Caller must separately enforce provider preflight and submission budget.
+    Caller must separately enforce provider preflight. Submission budget and
+    research claim commit atomically; HTTP attempts reserve separately.
     A crash leaves a running claim; failed or interrupted jobs are not retried.
     """
     if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
@@ -64,6 +67,13 @@ def run_saved_research(path: Path, run_id: str, symbol: str, *,
                             (run_id,symbol,now.timestamp()))
         if cursor.rowcount != 1:
             raise ValueError("research_already_claimed")
+        # A refused reservation rolls back the new claim, allowing a later
+        # explicit submission. No HTTP reservation is consumed by this check.
+        if not all(provider_available_in_transaction(db,p,now.timestamp())
+                   for p in ("tavily","gemini")):
+            raise ValueError("research_provider_budget_blocked")
+        if not reserve_submission_in_transaction(db,now.timestamp()):
+            raise ValueError("research_submission_budget_blocked")
     try:
         result = run_research(path,report,symbol,ISSUERS[symbol],
                               gemini_key,tavily_key,model,clock=clock)
