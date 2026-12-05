@@ -154,3 +154,46 @@ def test_saved_worker_report_through_real_history_route(store,monkeypatch):
     assert path.read_bytes()==before
     search.assert_called_once()
     generate.assert_called_once()
+
+
+@pytest.mark.parametrize("search_status,expected_calls",[(200,2),(429,1)])
+def test_saved_worker_uses_real_http_guard_and_ledger(store,monkeypatch,search_status,expected_calls):
+    from unittest.mock import MagicMock
+    from src import shortline_provider_http as h
+
+    path,run,saved,search,generate=store
+    monkeypatch.setattr(w,"search_news",h.search_news)
+    monkeypatch.setattr(w,"generate_report",h.generate_report)
+    monkeypatch.setattr(h.time,"time",lambda:NOW.timestamp())
+    session=MagicMock()
+    active=session.__enter__.return_value
+    def post(url,**kwargs):
+        assert kwargs["allow_redirects"] is False
+        response=MagicMock()
+        if url=="https://api.tavily.com/search":
+            response.status_code=search_status
+            data={"results":[{"title":"Tencent results","url":"https://reuters.com/fixture",
+                              "published_date":"2026-12-04T12:00:00Z"}]}
+        else:
+            assert url=="https://generativelanguage.googleapis.com/v1beta/models/gemini-fixture:generateContent"
+            response.status_code=200
+            data={"candidates":[{"finishReason":"STOP","content":{"parts":[
+                {"text":'{"observations":["ma_bullish_order"]}'}]}}]}
+        response.iter_content.return_value=[json.dumps(data).encode()]
+        context=MagicMock()
+        context.__enter__.return_value=response
+        return context
+    active.post.side_effect=post
+    monkeypatch.setattr(h.requests,"Session",lambda:session)
+    result=run()
+    assert active.post.call_count==expected_calls
+    assert result["status"]==("model_validated" if search_status==200 else "deterministic_fallback")
+    with closing(sqlite3.connect(path)) as db:
+        rows=db.execute("SELECT provider,COUNT(*) FROM pilot_provider_calls GROUP BY provider").fetchall()
+        assert dict(rows)==({"tavily":1,"gemini":1} if search_status==200 else {"tavily":1})
+        if search_status==429:
+            assert db.execute("SELECT until FROM pilot_provider_blocks WHERE provider='tavily'").fetchone()[0]==NOW.timestamp()+3600
+    assert saved()[0][0]=="complete"
+    with pytest.raises(ValueError,match="research_already_claimed"):
+        run()
+    assert active.post.call_count==expected_calls
