@@ -1,0 +1,57 @@
+name: Screening preview launcher preflight
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - 'scripts/preview-8013.sh'
+      - '.github/workflows/screening-preview-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax and refusal tests
+        run: |
+          bash -n scripts/preview-8013.sh
+          git worktree add --detach "$RUNNER_TEMP/wrong-preview" HEAD
+          if (cd "$RUNNER_TEMP/wrong-preview" && bash scripts/preview-8013.sh); then
+            echo "unexpected acceptance"; exit 1
+          fi
+          git worktree add --detach "$RUNNER_TEMP/dsa-preview-8013" HEAD
+          cd "$RUNNER_TEMP/dsa-preview-8013"
+          touch .env
+          if bash scripts/preview-8013.sh; then
+            echo "unexpected shared env acceptance"; exit 1
+          fi
+          rm .env
+          echo REFUSAL_TESTS_PASS
+      - name: Start isolated full app and verify health
+        run: |
+          cd "$RUNNER_TEMP/dsa-preview-8013"
+          bash scripts/preview-8013.sh > "$RUNNER_TEMP/preview-8013.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8013/api/health > /dev/null; then
+              curl -fsS --max-time 5 http://127.0.0.1:8013/screening > /dev/null
+              grep -q PREVIEW_CONFIG_AND_SQLITE_PASS "$RUNNER_TEMP/preview-8013.log"
+              echo PREVIEW_HEALTH_PASS
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 5
+          done
+          tail -n 80 "$RUNNER_TEMP/preview-8013.log"
+          exit 1
