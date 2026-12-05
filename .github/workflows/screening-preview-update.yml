@@ -1,0 +1,23 @@
+name: Screening preview update acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - 'scripts/update-preview-8013-ui.sh'
+      - 'tests/test_preview_ui_update_shell.py'
+      - '.github/workflows/screening-preview-update.yml'
+permissions:
+  contents: read
+jobs:
+  update-faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Shell syntax
+        run: bash -n scripts/update-preview-8013-ui.sh
+      - name: Isolated fault injection
+        run: python tests/test_preview_ui_update_shell.py -v
