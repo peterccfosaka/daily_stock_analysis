@@ -61,12 +61,16 @@ jobs:
                   count = raw["valid_data_count"]
                   total = raw["universe_size"]
                   complete = verified(final, expected)
+                  confirmed = {x["symbol"] for x in audit if x.get("status") == "Confirmed Suspension"
+                               and x.get("data_integrity") is True and x.get("strategy_eligible") is False}
+                  integrity_count = min(total, count + len(confirmed))
+                  integrity_complete = integrity_count == total
                   safe = (total == len(set(POOLS[market])) == 60 and 0 <= count <= total
                       and calls["batch"] <= 6 and calls["individual"]+calls["repair"] <= 6
                       and all(x.get("strategy_eligible") is False for x in audit if x.get("status") != "Verified")
                       and (complete or (not final["strategy_eligible"] and not final["candidates"] and not final["watchlist"])))
                   print(json.dumps({"market":market,"expected":str(expected),"universe":total,
-                      "valid":count,"status":final["data_quality_status"],"strategy_eligible":final["strategy_eligible"],
+                      "valid":count,"data_integrity_count":integrity_count,"data_integrity_complete":integrity_complete,"strategy_eligible_count":count,"confirmed_suspensions":sorted(confirmed),"status":final["data_quality_status"],"strategy_eligible":final["strategy_eligible"],
                       "candidate_count":len(final["candidates"]),"watchlist_count":len(final["watchlist"]),
                       "bar_date_counts":raw["bar_date_counts"],"data_failures":raw["data_failures"],
                       "recovery":audit,"calls":calls,"safety_pass":safe,"complete_data":complete,
