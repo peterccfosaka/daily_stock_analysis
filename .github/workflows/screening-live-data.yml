@@ -1,0 +1,71 @@
+name: Screening live data validation
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-live-data.yml'
+      - 'src/services/screening/hkex_suspension.py'
+permissions:
+  contents: read
+concurrency:
+  group: screening-live-data-v21
+  cancel-in-progress: true
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests yfinance pandas
+      - name: Read-only live evidence probes
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import json
+          import requests
+          import yfinance as yf
+          import pandas as pd
+          spec = importlib.util.spec_from_file_location("hkex_probe", "src/services/screening/hkex_suspension.py")
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          failures = []
+          def check(name, ok, detail):
+              print(json.dumps({"probe":name,"pass":bool(ok),"detail":detail},ensure_ascii=False),flush=True)
+              if not ok:
+                  failures.append(name)
+          def get(url, **kwargs):
+              response = requests.get(url, **kwargs)
+              print(json.dumps({"source":"HKEX","status":response.status_code,"content_type":response.headers.get("Content-Type","")}),flush=True)
+              return response
+          budget = module.RequestBudget()
+          halt = "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm"
+          resume = "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1116/2026111600157.htm"
+          direct = module.EvidenceLookup(lambda *_:(halt,resume),get=get,budget=budget)
+          proof = direct.lookup("0017.HK","2026-11-13")
+          check("official_notice_pair", proof is not None, proof)
+          discovery = module.HKEXDiscovery(get=get,budget=budget)
+          lookup = module.EvidenceLookup(discovery,get=get,budget=budget)
+          found = lookup.lookup("0017.HK","2026-11-13")
+          check("dynamic_discovery_and_verification",found is not None,found)
+          check("HKEX_request_budget",0 <= budget.remaining <= 6,{"used":6-budget.remaining,"blocked":budget.blocked})
+          for ticker in ("0017.HK","0762.HK","0316.HK","NVDA"):
+              try:
+                  bars = yf.Ticker(ticker).history(period="3mo",interval="1d",auto_adjust=False,repair=False,prepost=False,timeout=15)
+                  cols = ["Open","High","Low","Close","Adj Close","Volume"]
+                  if bars.empty or not set(cols).issubset(bars.columns):
+                      check(ticker,False,{"reason":"missing history or columns"})
+                      continue
+                  bad = bars[(bars.Open>bars.High)|(bars.Open<bars.Low)|(bars.Close>bars.High)|(bars.Close<bars.Low)|(bars.High<bars.Low)|(bars.Volume<0)|bars[cols].isna().any(axis=1)]
+                  zero = bars[bars.Volume==0]
+                  check(ticker,True,{"rows":len(bars),"last_date":str(bars.index[-1].date()),"invalid_dates":[str(x.date()) for x in bad.index],"zero_volume_dates":[str(x.date()) for x in zero.index],"scope":"source availability only; not strategy eligibility"})
+              except Exception as exc:
+                  check(ticker,False,{"error_type":type(exc).__name__})
+          if failures:
+              raise SystemExit("Unverified live probes: "+", ".join(failures))
+          PY
