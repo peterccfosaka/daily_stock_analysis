@@ -86,9 +86,14 @@ function rowLabel(name:string,zh:boolean) {
 }
 function fmt(v: number | null | undefined, key = '') {
   if (v == null || !Number.isFinite(v)) return '—';
-  if (pctKeys.has(key)) return (v * 100).toFixed(2) + '%';
+  if (pctKeys.has(key)) {
+    const rendered = (v * 100).toFixed(2);
+    return (rendered === '-0.00' ? '0.00' : rendered) + '%';
+  }
   if (['trades', 'daily_observations'].includes(key)) return String(v);
-  return v.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  const options = { maximumFractionDigits: 3 };
+  const rendered = v.toLocaleString(undefined, options);
+  return rendered === (-0).toLocaleString(undefined, options) ? (0).toLocaleString(undefined, options) : rendered;
 }
 function Curve({ rows, field, caption }: { rows: Daily[]; field: 'nav' | 'market_value' | 'drawdown'; caption: string }) {
   const values = rows.map(r => r[field]);
