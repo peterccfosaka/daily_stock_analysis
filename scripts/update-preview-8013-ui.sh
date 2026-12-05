@@ -12,11 +12,33 @@ BASE="ee6f36adbcebc97db5b78bd1f0c3deee03dcf28f"
 [[ "$(git rev-parse HEAD)" == "$BASE" ]] || { echo "Unexpected runtime revision"; exit 1; }
 git merge-base --is-ancestor "$BASE" "$TARGET"
 git diff --exit-code "$BASE" "$TARGET" -- src api tools reports strategies requirements.txt
-[[ -f static/index.html && ! -L static && ! -L reports && -f .preview-runtime/preview.env && ! -L .preview-runtime ]] || { echo "Missing preview runtime"; exit 1; }
+[[ -f static/index.html && -f static/build-info.json && ! -L static && ! -L reports && -f .preview-runtime/preview.env && ! -L .preview-runtime ]] || { echo "Missing preview runtime"; exit 1; }
 curl -fsS --max-time 10 http://127.0.0.1:8013/api/health >/dev/null
 WORK="$(mktemp -d /workspaces/dsa-ui-build-XXXXXXXX)"
 BACKUP="$ROOT/.preview-runtime/frontend-backup-$(date +%Y%m%d-%H%M%S)"
-trap 'echo "Build workspace retained: $WORK"' EXIT
+# Serialize updates and roll back on any post-switch failure.
+exec 9>"$ROOT/.preview-runtime/frontend-update.lock"
+flock -n 9 || { echo "Another update is active"; exit 1; }
+SWITCHED=0
+finish() {
+    rc=$?
+    trap - EXIT
+    if [[ "$SWITCHED" == 1 && "$rc" != 0 ]]; then
+        if cp "$BACKUP/index.html" static/.index.rollback &&
+           mv static/.index.rollback static/index.html &&
+           cp "$BACKUP/build-info.json" static/.build-info.rollback &&
+           mv static/.build-info.rollback static/build-info.json; then
+            echo "FRONTEND_ROLLBACK_PASS"
+        else
+            echo "FRONTEND_ROLLBACK_FAILED: inspect $BACKUP" >&2
+        fi
+    fi
+    echo "Build workspace retained: $WORK"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -m 700 "$BACKUP"
 "$ROOT/.venv-preview/bin/python" - "$ROOT" "$BACKUP" <<'PY'
 import hashlib, json, sys, sqlite3
@@ -46,28 +68,28 @@ git worktree add --detach "$WORK/build" "$TARGET"
 )
 [[ -f "$WORK/build/static/index.html" && -f "$WORK/build/static/build-info.json" ]]
 cp -a static/index.html "$BACKUP/index.html"
-if [[ -f static/build-info.json ]]; then cp -a static/build-info.json "$BACKUP/build-info.json"; fi
-# Add content-hashed assets first; preserve old assets for existing browser sessions.
-cp -an "$WORK/build/static/." static/
-# Refuse changed colliding assets rather than overwrite them.
+cp -a static/build-info.json "$BACKUP/build-info.json"
+# Refuse conflicts before copying any assets.
 "$ROOT/.venv-preview/bin/python" - "$WORK/build/static" static <<'PY'
 import sys
 from pathlib import Path
 src,dst=map(Path,sys.argv[1:])
 for p in src.rglob("*"):
     if p.is_file() and p.relative_to(src).as_posix() not in {"index.html","build-info.json"}:
-        assert (dst/p.relative_to(src)).read_bytes()==p.read_bytes(), f"Asset conflict: {p.name}"
+        target=dst/p.relative_to(src)
+        assert not target.is_symlink(), f"Symlink conflict: {p.name}"
+        if target.exists():
+            assert target.is_file() and target.read_bytes()==p.read_bytes(), f"Asset conflict: {p.name}"
 PY
+# Add assets only after conflict checks; preserve existing browser sessions.
+cp -an "$WORK/build/static/." static/
 cp "$WORK/build/static/index.html" static/.index.new
 cp "$WORK/build/static/build-info.json" static/.build-info.new
+SWITCHED=1
 mv static/.build-info.new static/build-info.json
 mv static/.index.new static/index.html
-if ! curl -fsS --max-time 10 http://127.0.0.1:8013/screening >/dev/null; then
-    cp "$BACKUP/index.html" static/.index.rollback
-    mv static/.index.rollback static/index.html
-    if [[ -f "$BACKUP/build-info.json" ]]; then cp "$BACKUP/build-info.json" static/build-info.json; fi
-    echo "Health check failed; old frontend restored"; exit 1
-fi
+curl -fsS --max-time 10 http://127.0.0.1:8013/screening >/dev/null
+curl -fsS --max-time 10 http://127.0.0.1:8013/api/health >/dev/null
 "$ROOT/.venv-preview/bin/python" - "$ROOT" "$BACKUP" <<'PY'
 import hashlib,json,sys
 from pathlib import Path
@@ -76,6 +98,7 @@ for name,digest in json.loads((backup/"reports.sha256.json").read_text()).items(
     assert hashlib.sha256((root/"reports"/name).read_bytes()).hexdigest()==digest
 print("23_REPORTS_SHA256_UNCHANGED")
 PY
+SWITCHED=0
 echo "FRONTEND_UPDATE_PASS $TARGET"
 echo "Backup: $BACKUP"
 echo "Backend remains at $BASE"
