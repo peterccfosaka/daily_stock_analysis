@@ -52,7 +52,7 @@ jobs:
       - name: Name resolver and research backup regression
         run: python -m pytest tests/test_name_resolver_offline_v21.py tests/test_research_report_backup.py -q --tb=short
       - name: Pilot provider safety regression
-        run: python -m pytest tests/test_shortline_provider_budget.py tests/test_shortline_provider_http.py tests/test_shortline_news_quality.py tests/test_shortline_ai_report.py tests/test_shortline_ai_worker.py tests/test_shortline_ai_store.py tests/test_shortline_ai_history.py -q --tb=short
+        run: python -m pytest tests/test_shortline_provider_budget.py tests/test_shortline_provider_http.py tests/test_shortline_news_quality.py tests/test_shortline_ai_report.py tests/test_shortline_ai_worker.py tests/test_shortline_ai_store.py tests/test_shortline_ai_history.py tests/test_shortline_issuer_aliases.py -q --tb=short
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
