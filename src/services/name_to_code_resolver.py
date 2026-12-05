@@ -259,7 +259,7 @@ def _spawn_refresh_locked() -> concurrent.futures.Future:
     网络拉取、DataFrame 解析、落盘全部发生在这个 daemon 线程内——请求
     路径只读取状态或等待 Future，永不执行网络 IO。
     """
-    global _akshare_inflight
+    global _akshare_inflight, _akshare_failure_cache
     fut: concurrent.futures.Future = concurrent.futures.Future()
     # 先登记再启动：worker 理论上可能在 start() 返回前就完成，其清账
     # 分支 `is fut` 必须能看到已登记的句柄
@@ -307,9 +307,15 @@ def _spawn_refresh_locked() -> concurrent.futures.Future:
     except RuntimeError as e:
         # 线程启动失败（如进程线程数耗尽）：归还句柄并唤醒等待者
         _akshare_inflight = None
+        _akshare_failure_cache = time.time()
         fut.set_result(None)
         logger.warning(f"[NameResolver] Failed to start AkShare refresh thread: {e}")
     return fut
+
+
+def _remote_name_refresh_enabled() -> bool:
+    """Default on for existing installations; isolated previews may opt out."""
+    return os.environ.get("DSA_NAME_RESOLVER_REMOTE_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _get_akshare_name_to_code() -> Optional[Dict[str, str]]:
@@ -330,6 +336,8 @@ def _get_akshare_name_to_code() -> Optional[Dict[str, str]]:
             _akshare_failure_cache is not None
             and (now - _akshare_failure_cache) < _AKSHARE_FAILURE_TTL
         )
+        if not _remote_name_refresh_enabled():
+            return stale_map
         fut = _akshare_inflight
         if fut is None and not in_backoff:
             fut = _spawn_refresh_locked()
