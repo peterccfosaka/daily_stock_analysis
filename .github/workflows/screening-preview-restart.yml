@@ -1,0 +1,131 @@
+name: Screening preview restart acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-preview-restart.yml'
+      - 'scripts/restart-preview-8013.sh'
+permissions:
+  contents: read
+jobs:
+  real-update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Start original preview and update real frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /workspaces
+          sudo chown "$(id -u):$(id -g)" /workspaces
+          base=ee6f36adbcebc97db5b78bd1f0c3deee03dcf28f
+          target=65a3d05aef65bd92b315f71cd6320fbb30c49354
+          git worktree add --detach /workspaces/dsa-preview-8013 "$base"
+          update="$GITHUB_WORKSPACE/scripts/update-preview-8013-ui.sh"
+          cd /workspaces/dsa-preview-8013
+          bash scripts/preview-8013.sh > "$RUNNER_TEMP/preview.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 35 "$RUNNER_TEMP/preview.log"' EXIT
+          ready=0
+          for i in $(seq 1 120); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8013/api/health >/dev/null 2>&1; then ready=1; break; fi
+            kill -0 "$pid" || break
+            sleep 5
+          done
+          test "$ready" = 1
+          .venv-preview/bin/python - <<'PY'
+          import json, sqlite3
+          from pathlib import Path
+          from src.shortline_research_view import REPORTS, dashboard
+          root=Path("reports")
+          root.mkdir(exist_ok=True)
+          for market in ("hk","us"):
+              for key,(suffix,kind) in REPORTS.items():
+                  if market=="us" and key in ("quality","overlay","portfolio_refresh"): continue
+                  p=root/f"{market}_{suffix}_v21.json"
+                  assert not p.exists()
+                  case={"metrics":{}}
+                  d=dict(kind=kind,market=market,daily=[dict(date="2026-01-02",nav=100,cash=100,market_value=0,drawdown=0)],by_strategy={},patches=[],quarantined=[],scenarios={},baseline=case,adaptive=case)
+                  p.write_text(json.dumps(d))
+              assert all(r["state"]=="available" for r in dashboard(root,market)["reports"].values())
+          with sqlite3.connect(".preview-runtime/data/shortline_history.sqlite3") as db:
+              db.execute("create table fixture_history(id int)")
+              db.execute("insert into fixture_history values(123)")
+          print("SYNTHETIC_REPORT_FIXTURES_23_PASS")
+          PY
+          sha256sum .preview-runtime/preview.env .preview-runtime/data/shortline_history.sqlite3 > "$RUNNER_TEMP/before.sha256"
+          curl -fsS http://127.0.0.1:8013/screening > "$RUNNER_TEMP/old.html"
+          bash "$update" "$target"
+          sha256sum -c "$RUNNER_TEMP/before.sha256"
+          curl -fsS http://127.0.0.1:8013/screening > "$RUNNER_TEMP/new.html"
+          curl -fsS http://127.0.0.1:8013/build-info.json > "$RUNNER_TEMP/build.json"
+          .venv-preview/bin/python - "$target" "$RUNNER_TEMP" <<'PY'
+          import json,re,sys,urllib.request
+          from pathlib import Path
+          target,tmp=sys.argv[1],Path(sys.argv[2])
+          html=(tmp/"new.html").read_text()
+          assert html!=(tmp/"old.html").read_text()
+          assert html==Path("static/index.html").read_text()
+          assert json.loads((tmp/"build.json").read_text())["revision"]==target
+          refs=re.findall(r'(?:src|href)="(/assets/[^"]+)"',html)
+          assert refs
+          for ref in refs:
+              with urllib.request.urlopen("http://127.0.0.1:8013"+ref,timeout=10) as response:
+                  assert response.read()==Path("static",ref.lstrip("/")).read_bytes()
+          print("REAL_BUNDLE_HTTP_ASSETS_AND_REVISION_PASS",len(refs))
+          PY
+          echo REAL_PREVIEW_UPDATE_PASS
+          restart="$GITHUB_WORKSPACE/scripts/restart-preview-8013.sh"
+          bash -n "$restart"
+          if bash "$restart" > "$RUNNER_TEMP/occupied.log" 2>&1; then echo "Unexpected occupied port acceptance"; exit 1; fi
+          grep -q 'Address already in use' "$RUNNER_TEMP/occupied.log"
+          echo RESTART_OCCUPIED_REFUSAL_PASS
+          # Stop only the CI preview child, not any external environment.
+          pkill -TERM -P "$pid" -f 'uvicorn api.app:app' || true
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" || true
+          for i in $(seq 1 30); do
+            if ! curl -fsS --max-time 1 http://127.0.0.1:8013/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if curl -fsS --max-time 1 http://127.0.0.1:8013/api/health >/dev/null 2>&1; then exit 1; fi
+          cp .preview-runtime/preview.env "$RUNNER_TEMP/env.original"
+          printf '\nBOT_ENABLED=true\n' >> .preview-runtime/preview.env
+          if bash "$restart" > "$RUNNER_TEMP/env-refusal.log" 2>&1; then exit 1; fi
+          grep -q 'Unexpected preview configuration' "$RUNNER_TEMP/env-refusal.log"
+          cp "$RUNNER_TEMP/env.original" .preview-runtime/preview.env
+          echo RESTART_ENV_REFUSAL_PASS
+          report=reports/hk_portfolio_v21.json
+          cp "$report" "$RUNNER_TEMP/report.original"
+          printf ' ' >> "$report"
+          if bash "$restart" > "$RUNNER_TEMP/hash-refusal.log" 2>&1; then exit 1; fi
+          grep -q 'Report hashes changed' "$RUNNER_TEMP/hash-refusal.log"
+          cp "$RUNNER_TEMP/report.original" "$report"
+          echo RESTART_HASH_REFUSAL_PASS
+          bash "$restart" > "$RUNNER_TEMP/restart.log" 2>&1 &
+          pid=$!
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8013/api/health >/dev/null 2>&1; then ready=1; break; fi
+            kill -0 "$pid" || break
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/restart.log"
+          test "$ready" = 1
+          grep -q RESTART_REPORTS_DATABASE_CONFIG_PASS "$RUNNER_TEMP/restart.log"
+          sha256sum -c "$RUNNER_TEMP/before.sha256"
+          curl -fsS http://127.0.0.1:8013/screening > "$RUNNER_TEMP/restarted.html"
+          cmp "$RUNNER_TEMP/new.html" "$RUNNER_TEMP/restarted.html"
+          curl -fsS http://127.0.0.1:8013/build-info.json > "$RUNNER_TEMP/restarted.json"
+          cmp "$RUNNER_TEMP/build.json" "$RUNNER_TEMP/restarted.json"
+          echo REAL_PREVIEW_RESTART_PASS
