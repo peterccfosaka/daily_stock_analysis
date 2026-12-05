@@ -55,3 +55,39 @@ def test_thread_start_failure_backoff(monkeypatch,tmp_path):
     assert r._akshare_failure_cache is not None
     assert r._get_akshare_name_to_code() is None
     start.assert_called_once()
+
+
+@pytest.mark.parametrize("stamp",[float("nan"),float("inf"),True,-1,time.time()+86400])
+def test_invalid_cache_timestamp(isolated,stamp):
+    r._AKSHARE_DISK_CACHE_PATH.write_text(json.dumps({"ts":stamp,"map":{"测试":"600001"}}))
+    assert r._get_akshare_name_to_code() is None
+    isolated.assert_not_called()
+
+def test_disk_cross_market_and_ambiguity(isolated):
+    m={"港股":"00700","美股":"NVDA","测试Ａ":"600001","测试A":"600002","正常":"600003","数字":600004}
+    r._AKSHARE_DISK_CACHE_PATH.write_text(json.dumps({"ts":time.time()-1,"map":m}))
+    assert r._get_akshare_name_to_code()=={"正常":"600003"}
+    isolated.assert_not_called()
+
+def test_oversized_cache(isolated,monkeypatch):
+    monkeypatch.setattr(r,"_AKSHARE_DISK_MAX_BYTES",64)
+    r._AKSHARE_DISK_CACHE_PATH.write_bytes(b"x"*65)
+    assert r._get_akshare_name_to_code() is None
+
+def test_symlink_cache(isolated,tmp_path):
+    target=tmp_path/"outside.json"
+    target.write_text(json.dumps({"ts":time.time()-1,"map":{"测试":"600001"}}))
+    r._AKSHARE_DISK_CACHE_PATH.symlink_to(target)
+    assert r._get_akshare_name_to_code() is None
+
+def test_remote_invalid_codes_and_names():
+    import pandas as pd
+    frame=pd.DataFrame([
+        {"code":"600001.SH","name":"正常"},
+        {"code":"NVDA","name":"错误美股"},
+        {"code":"00700","name":"错误港股"},
+        {"code":"600002","name":float("nan")},
+        {"code":"600003","name":"测试Ａ"},
+        {"code":"600004","name":"测试A"},
+    ])
+    assert r._build_name_map_from_df(frame)=={"正常":"600001"}
