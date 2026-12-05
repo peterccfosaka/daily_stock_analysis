@@ -4,6 +4,8 @@ on:
     branches: [screening-webui-v2.1]
     paths:
       - '.github/workflows/screening-ipad-webkit.yml'
+      - 'apps/dsa-web/src/components/screening/ShortlinePilot.tsx'
+      - 'apps/dsa-web/e2e/fixtures/pilot-reference-safety.spec.ts'
 permissions:
   contents: read
 concurrency:
