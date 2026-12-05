@@ -1,0 +1,73 @@
+name: Screening HK repair reference acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-hk-repair-reference.yml'
+permissions:
+  contents: read
+concurrency:
+  group: screening-hk-reference-v21
+  cancel-in-progress: true
+jobs:
+  reference:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas numpy requests yfinance exchange-calendars
+      - name: Read-only repair and independent reference
+        env:
+          DATACEDAR_KEY: ${{ secrets.DATACEDAR_KEY }}
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import json
+          import os
+          import yfinance as yf
+          import pandas as pd
+          spec = importlib.util.spec_from_file_location("dq", "src/services/screening/data_quality.py")
+          dq = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(dq)
+          configured = bool(os.getenv("DATACEDAR_KEY","").strip())
+          print(json.dumps({"reference_credential_configured":configured}),flush=True)
+          blocked = False
+          unresolved = []
+          for ticker, date in (("0762.HK","2026-10-22"),("0316.HK","2026-10-26")):
+              try:
+                  kwargs = dict(period="3mo",interval="1d",auto_adjust=False,prepost=False,timeout=15)
+                  original = yf.Ticker(ticker).history(repair=False,**kwargs)
+                  repaired = yf.Ticker(ticker).history(repair=True,**kwargs)
+                  def values(frame):
+                      row = frame.loc[frame.index.strftime("%Y-%m-%d")==date]
+                      if len(row)!=1:
+                          raise ValueError("missing exact session")
+                      return {k:float(row.iloc[0][k]) for k in ("Open","High","Low","Close","Adj Close","Volume")}
+                  raw = values(original)
+                  fixed = values(repaired)
+                  flags = repaired.get("Repaired?")
+                  dates = [] if flags is None else [str(i.date()) for i in repaired.index[flags.eq(True)]]
+                  reference = {"status":"reference_unavailable","strategy_eligible":False}
+                  if blocked:
+                      reference["status"] = "rate_limited"
+                  elif configured and dates == [date]:
+                      reference = dq.compare_hk_repair_reference(ticker,repaired)
+                      blocked = reference.get("status") == "rate_limited"
+                  elif configured:
+                      reference["status"] = "repair_scope_unverified"
+                  print(json.dumps({"ticker":ticker,"session":date,"original":raw,"repaired":fixed,"repair_dates":dates,"reference":reference,"strategy_eligible":False},allow_nan=False),flush=True)
+                  unresolved.append(ticker)
+              except Exception as exc:
+                  print(json.dumps({"ticker":ticker,"error_type":type(exc).__name__,"strategy_eligible":False}),flush=True)
+                  unresolved.append(ticker)
+          # The existing adapter never establishes adjustment/session equivalence.
+          # Missing credentials or raw corroboration alone must not pass acceptance.
+          if unresolved:
+              raise SystemExit("Independent price-basis acceptance remains unverified: "+", ".join(unresolved))
+          PY
