@@ -55,7 +55,9 @@ for market, total in (("hk",13),("us",10)):
         manifest[item["filename"]]=hashlib.sha256(p.read_bytes()).hexdigest()
 assert len(manifest)==23
 (backup/"reports.sha256.json").write_text(json.dumps(manifest,indent=2))
-for p in (root/".preview-runtime/data").glob("*.db"):
+data_dir=root/".preview-runtime/data"
+for p in sorted([*data_dir.glob("*.db"),*data_dir.glob("*.sqlite3")]):
+    assert p.is_file() and not p.is_symlink()
     with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True)) as db:
         assert db.execute("PRAGMA quick_check").fetchone()[0]=="ok"
 print("23_REPORTS_AND_DATABASE_PREFLIGHT_PASS")
@@ -64,9 +66,10 @@ git worktree add --detach "$WORK/build" "$TARGET"
 (
   cd "$WORK/build/apps/dsa-web"
   env -i "PATH=$PATH" "HOME=$WORK" npm ci
-  env -i "PATH=$PATH" "HOME=$WORK" npm run build
+  env -i "PATH=$PATH" "HOME=$WORK" "DSA_WEB_REVISION=$TARGET" npm run build
 )
 [[ -f "$WORK/build/static/index.html" && -f "$WORK/build/static/build-info.json" ]]
+# Validate served entry and metadata during integration acceptance.
 cp -a static/index.html "$BACKUP/index.html"
 cp -a static/build-info.json "$BACKUP/build-info.json"
 # Refuse conflicts before copying any assets.
@@ -74,6 +77,8 @@ cp -a static/build-info.json "$BACKUP/build-info.json"
 import sys
 from pathlib import Path
 src,dst=map(Path,sys.argv[1:])
+assert not any(p.is_symlink() for p in src.rglob("*"))
+assert not any(p.is_symlink() for p in dst.rglob("*"))
 for p in src.rglob("*"):
     if p.is_file() and p.relative_to(src).as_posix() not in {"index.html","build-info.json"}:
         target=dst/p.relative_to(src)
