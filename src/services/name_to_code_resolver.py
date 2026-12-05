@@ -14,6 +14,8 @@ import concurrent.futures
 import difflib
 import json
 import logging
+import math
+import stat
 import os
 import re
 import threading
@@ -72,6 +74,7 @@ _AKSHARE_DISK_CACHE_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "cache" / "akshare_name_map.json"
 )
 _akshare_disk_checked = False
+_AKSHARE_DISK_MAX_BYTES = 2 * 1024 * 1024
 
 # stockDB 读写锁：意图解析在 asyncio.to_thread 工作线程中并发执行，
 # extend_AkShare 的原地合并与迭代 stockDB 的读路径不加锁会触发
@@ -201,7 +204,11 @@ def _build_name_map_from_df(df) -> Dict[str, str]:
             base, suffix = code_str.rsplit(".", 1)
             if suffix.upper() in ("SH", "SZ", "SS") and base.isdigit():
                 code_str = base
-        code_to_name[code_str] = _normalize_stock_name(str(name))
+        if not re.fullmatch(r"[0-9]{6}", code_str) or not isinstance(name, str):
+            continue
+        compact = _normalize_stock_name(name)
+        if compact and len(compact) <= 100 and compact.lower() not in {"nan", "none", "null"}:
+            code_to_name[code_str] = compact
     return _build_reverse_map_no_duplicates(code_to_name)
 
 
@@ -212,16 +219,29 @@ def _try_load_disk_cache_locked() -> None:
         return
     _akshare_disk_checked = True
     try:
-        payload = json.loads(_AKSHARE_DISK_CACHE_PATH.read_text(encoding="utf-8"))
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(_AKSHARE_DISK_CACHE_PATH, flags), "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _AKSHARE_DISK_MAX_BYTES:
+                raise ValueError("invalid cache type or size")
+            raw = f.read(_AKSHARE_DISK_MAX_BYTES + 1)
+        if len(raw) > _AKSHARE_DISK_MAX_BYTES:
+            raise ValueError("oversized cache")
+        payload = json.loads(raw)
         ts = payload.get("ts")
         raw_map = payload.get("map")
-        if isinstance(ts, (int, float)) and isinstance(raw_map, dict):
-            # 历史落盘可能含未归一名称（全角拼写/内嵌空格）：加载即归一
-            name_map = {
-                _normalize_stock_name(str(k)): str(v)
-                for k, v in raw_map.items()
-                if k and v
-            }
+        if (type(ts) in (int, float) and math.isfinite(ts)
+                and 0 <= ts <= time.time() and isinstance(raw_map, dict)):
+            # AkShare supplies A-share names only. Exclude ambiguous normalized names.
+            grouped: Dict[str, Set[str]] = {}
+            for name, code in raw_map.items():
+                if not isinstance(name, str) or not isinstance(code, str):
+                    continue
+                compact = _normalize_stock_name(name)
+                if compact and len(compact) <= 100 and re.fullmatch(r"[0-9]{6}", code):
+                    grouped.setdefault(compact, set()).add(code)
+            name_map = {name: next(iter(codes)) for name, codes in grouped.items()
+                        if len(codes) == 1}
             if name_map:
                 _akshare_cache = (float(ts), name_map)
                 logger.info(
