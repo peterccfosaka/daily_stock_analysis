@@ -61,7 +61,7 @@ export default function ShortlinePilot(){
  <p className="text-sm">{t('使用已完成日線，每個市場60隻股票，篩選期間不呼叫 AI。評分並非概率。','Completed daily bars · curated pool (60 per market) · no AI calls during screening. Scores are not probabilities.')}</p>
  <div className="flex flex-wrap gap-3">
  <label>{t('市場','Market')} <select aria-label={zh?'選股市場':'Pilot market'} className="rounded border border-border bg-card p-2" value={market} onChange={e=>setMarket(e.target.value)}><option value="hk">{t("港股 HK","HK Market")}</option><option value="us">{t("美股 US","US Market")}</option></select></label>
- <label>{t('策略','Strategy')} <select className="rounded border border-border bg-card p-2" value={mode} onChange={e=>setMode(e.target.value)}>{['auto','pullback','breakout','recovery'].map(v=><option key={v} value={v}>{modeName(v)}</option>)}</select></label>
+ <label>{t('港美股策略','HK/US Strategy')} <select className="rounded border border-border bg-card p-2" value={mode} onChange={e=>setMode(e.target.value)}>{['auto','pullback','breakout','recovery'].map(v=><option key={v} value={v}>{modeName(v)}</option>)}</select></label>
  <label>{t('數量','Limit')} <select className="rounded border border-border bg-card p-2" value={limit} onChange={e=>setLimit(Number(e.target.value))}>{[3,5,10].map(n=><option key={n}>{n}</option>)}</select></label>
  <button disabled={busy||!!task} onClick={()=>void run()} className="rounded bg-cyan-600 px-4 py-2 text-white disabled:opacity-50">{task?t('篩選中…','Scanning…'):t('執行港美股篩選','Run HK/US screening')}</button></div>
  {error&&<p role="alert" className="text-red-500">{error}</p>}{notice&&<p role="status">{notice}</p>}
