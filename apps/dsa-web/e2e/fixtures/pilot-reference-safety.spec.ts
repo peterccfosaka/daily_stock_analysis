@@ -112,3 +112,36 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
  });
 }
+
+test('pilot labels switch without changing request identifiers or safety state', async ({page})=>{
+ const requests:unknown[]=[];
+ const report={run_id:'language-pilot',market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-04',created_at:1796250000,valid_data_count:57,universe_size:60,pool_regime:'defensive',selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-04'};
+ await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(!path.startsWith('/api/'))return route.continue();
+  let json:unknown={items:[],total:0};
+  if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+  else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+  else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+  else if(path.endsWith('/pilot/history'))json=[report];
+  else if(path.endsWith('/pilot/run')){requests.push(route.request().postDataJSON());json={result:report,cached:true};}
+  return route.fulfill({json});
+ });
+ await page.setViewportSize({width:820,height:1180});
+ await page.goto('/screening');
+ const en=page.getByRole('region',{name:'HK/US pilot',exact:true});
+ await expect(en.getByRole('option',{name:'HK Market',exact:true})).toHaveCount(1);
+ await expect(en.getByRole('option',{name:'Auto Strategy',exact:true})).toHaveCount(1);
+ await en.getByRole('button',{name:'Run HK/US screening'}).click();
+ await expect(en.getByText(/Pool Regime: Defensive/)).toBeVisible();
+ await expect(en.getByRole('button',{name:/Auto Strategy.*Partial Data/})).toBeVisible();
+ await expect(en.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'Switch UI language'}).click();
+ const tc=page.getByRole('region',{name:'港美股短線選股',exact:true});
+ await expect(tc.getByRole('option',{name:'自動策略',exact:true})).toHaveCount(1);
+ await expect(tc.getByText(/股票池市況：防守/)).toBeVisible();
+ await expect(tc.getByRole('button',{name:/自動策略.*部分數據/})).toBeVisible();
+ await expect(tc.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
+ expect(requests).toEqual([{market:'hk',mode:'auto',limit:5}]);
+});
