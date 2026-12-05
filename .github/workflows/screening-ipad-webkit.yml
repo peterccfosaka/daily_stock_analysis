@@ -1,0 +1,44 @@
+name: Screening iPad WebKit acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-ipad-webkit.yml'
+permissions:
+  contents: read
+concurrency:
+  group: screening-ipad-webkit-v21
+  cancel-in-progress: true
+jobs:
+  webkit:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/dsa-web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps webkit
+      - name: iPad-like touch and WebKit regression
+        run: |
+          cat > playwright.ipad.generated.config.ts <<'EOF'
+          import { defineConfig, devices } from '@playwright/test';
+          import base from './playwright.fixture.config';
+          export default defineConfig({
+            ...base,
+            retries: 0,
+            projects: [{
+              name: 'ipad-webkit',
+              use: { ...devices['iPad Mini'], browserName: 'webkit' },
+            }],
+          });
+          EOF
+          npx playwright test --config playwright.ipad.generated.config.ts pilot-reference-safety.spec.ts screening-entry.spec.ts screening-explanations.spec.ts screening-language.spec.ts --retries=0 --repeat-each=3 --reporter=list
