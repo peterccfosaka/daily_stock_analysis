@@ -119,3 +119,38 @@ def test_credential_echo_not_persisted(store,monkeypatch):
     with pytest.raises(ValueError,match="credential_echo_refused"):
         run()
     assert saved()==[("failed",None)]
+
+
+def test_saved_worker_report_through_real_history_route(store,monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from api.v1.endpoints import screening as endpoint
+
+    path,run,saved,search,generate=store
+    original=run()
+    before=path.read_bytes()
+    # Mount the actual router, isolate only configuration and provider calls.
+    app=FastAPI()
+    app.include_router(endpoint.router,prefix="/api/v1/screening")
+    config=SimpleNamespace(database_path=str(path.parent/"stock_analysis.db"),
+                           screening_enabled=True)
+    app.dependency_overrides[endpoint.get_config_dep]=lambda:config
+    with TestClient(app) as client:
+        response=client.get("/api/v1/screening/pilot/ai-history")
+        assert response.status_code==200,response.text
+        records=response.json()
+        assert len(records)==1
+        item=records[0]
+        assert item["read_only"] is True
+        assert item["run_id"]==RUN
+        assert item["report"]["metrics"]==original["metrics"]
+        assert item["report"]["evidence"]==original["evidence"]
+        assert item["report"]["signal_promotion"] is False
+        assert item["report"]["trade_instruction"] is False
+        assert "fixture-g-secret" not in response.text
+        assert "fixture-t-secret" not in response.text
+        assert client.get("/api/v1/screening/pilot/ai-history").json()==records
+    assert path.read_bytes()==before
+    search.assert_called_once()
+    generate.assert_called_once()
