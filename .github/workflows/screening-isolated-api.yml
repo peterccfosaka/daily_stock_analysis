@@ -1,0 +1,97 @@
+name: Screening isolated API live acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - '.github/workflows/screening-isolated-api.yml'
+permissions:
+  contents: read
+concurrency:
+  group: screening-isolated-api-v21
+  cancel-in-progress: true
+jobs:
+  api:
+    if: github.ref == 'refs/heads/screening-webui-v2.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DSA_HKEX_DISCOVERY_ENABLED: 'false'
+      SCHEDULE_ENABLED: 'false'
+      SCHEDULE_RUN_IMMEDIATELY: 'false'
+      DSA_RUNTIME_SCHEDULER_SUPPRESS_START: 'true'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: git diff --exit-code b7e34188c6dd1c0979bfbeaedfe3a69667a52068 HEAD -- tools/shortline/ reports/ strategies/ src/services/screening/strategies/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest pytest-asyncio anyio scipy scikit-learn
+      - name: Actual API router, isolated database and live market data
+        run: |
+          python - <<'PY'
+          import json
+          import sqlite3
+          import tempfile
+          import time
+          from pathlib import Path
+          from fastapi import FastAPI
+          from fastapi.testclient import TestClient
+          from src.config import Config
+          from api.v1.endpoints import screening as ep
+          from api.deps import get_config_dep
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              primary = root / "primary"
+              preview = root / "preview"
+              primary.mkdir()
+              preview.mkdir()
+              config = Config(screening_enabled=True, database_path=str(preview/"stock_analysis.db"))
+              assert Path(config.database_path).resolve().parent == preview.resolve()
+              main_config = Config(screening_enabled=True, database_path=str(primary/"stock_analysis.db"))
+              assert Path(main_config.database_path).resolve().parent == primary.resolve()
+              with ep._pilot_db(main_config) as db:
+                  db.execute("INSERT INTO usage VALUES (?)",(123.0,))
+              db.close()
+              baseline = (primary/"shortline_history.sqlite3").read_bytes()
+              app = FastAPI()
+              app.include_router(ep.router)
+              app.dependency_overrides[get_config_dep] = lambda:config
+              paths = {r.path for r in app.routes}
+              run_path = next(p for p in paths if p.endswith("/pilot/run"))
+              prefix = run_path.removesuffix("/run")
+              with TestClient(app) as client:
+                  assert client.get(prefix+"/history").json() == []
+                  for market in ("hk","us"):
+                      start = client.post(run_path,json={"market":market,"mode":"auto","limit":5})
+                      assert start.status_code == 202, start.status_code
+                      task_id = start.json()["task_id"]
+                      deadline = time.monotonic()+180
+                      while time.monotonic()<deadline:
+                          poll = client.get(prefix+"/tasks/"+task_id)
+                          assert poll.status_code == 200
+                          state = poll.json()
+                          if state.get("result") is not None or state.get("error"):
+                              break
+                          time.sleep(2)
+                      report = state.get("result")
+                      assert isinstance(report,dict), {"market":market,"status":state.get("status")}
+                      assert report["market"] == market and report["universe_size"] == 60
+                      assert report["run_id"] == task_id
+                      assert any(r["run_id"]==task_id for r in client.get(prefix+"/history").json())
+                      if not report["strategy_eligible"]:
+                          assert not report["candidates"] and not report["watchlist"]
+                          denied = client.post(prefix+"/analyze",json={"run_id":task_id,"symbol":"0017.HK"})
+                          assert denied.status_code == 409, denied.status_code
+                      print(json.dumps({"market":market,"valid":report["valid_data_count"],"integrity":report.get("data_integrity_count",report["valid_data_count"]),"quality":report["data_quality_status"],"eligible":report["strategy_eligible"],"history_saved":True,"api_safety_pass":True}),flush=True)
+                  assert client.post(run_path,json={"market":"invalid"}).status_code == 422
+              assert (primary/"shortline_history.sqlite3").read_bytes() == baseline
+              with sqlite3.connect(preview/"shortline_history.sqlite3") as db:
+                  assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+                  assert db.execute("SELECT count(*) FROM usage").fetchone()[0] == 0
+                  assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 2
+              print("ISOLATED_API_AND_DATABASE_PASS",flush=True)
+          PY
