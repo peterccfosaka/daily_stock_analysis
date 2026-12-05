@@ -42,6 +42,34 @@ jobs:
           def get(url, **kwargs):
               response = requests.get(url, **kwargs)
               print(json.dumps({"source":"HKEX","status":response.status_code,"content_type":response.headers.get("Content-Type","")}),flush=True)
+              # Inspect only the bounded public response, then replay it to the real parser.
+              import io
+              from html.parser import HTMLParser
+              raw = bytearray()
+              for chunk in response.iter_content(8192):
+                  raw.extend(chunk)
+                  if len(raw) > 256000:
+                      break
+              response.close()
+              if len(raw) <= 256000:
+                  response._content = bytes(raw)
+                  response._content_consumed = True
+                  if "json" in response.headers.get("Content-Type","").lower():
+                      try:
+                          payload = json.loads(raw)
+                          rows = payload.get("result") if isinstance(payload,dict) else None
+                          if isinstance(rows,str):
+                              rows = json.loads(rows)
+                          print(json.dumps({"schema_keys":list(payload)[:20] if isinstance(payload,dict) else [],"result_type":type(rows).__name__,"row_count":len(rows) if isinstance(rows,list) else None,"first_row":rows[0] if isinstance(rows,list) and rows and isinstance(rows[0],dict) else None},ensure_ascii=False,default=str)[:3500],flush=True)
+                      except Exception as exc:
+                          print("JSON diagnostic: "+type(exc).__name__,flush=True)
+                  else:
+                      parser = module._NoticeText()
+                      parser.feed(bytes(raw).decode("utf-8",errors="replace"))
+                      print(json.dumps({"notice_excerpt":" ".join(" ".join(parser.parts).split())[:1800],"encoding":response.encoding},ensure_ascii=False),flush=True)
+              else:
+                  response._content = b""
+                  response._content_consumed = True
               return response
           budget = module.RequestBudget()
           halt = "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm"
