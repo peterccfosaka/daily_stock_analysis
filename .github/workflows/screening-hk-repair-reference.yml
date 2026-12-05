@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install pandas numpy requests yfinance exchange-calendars
+      - run: python -m pip install -r requirements.txt scipy scikit-learn
       - name: Read-only repair and independent reference
         env:
           DATACEDAR_KEY: ${{ secrets.DATACEDAR_KEY }}
@@ -64,7 +64,7 @@ jobs:
                   print(json.dumps({"ticker":ticker,"session":date,"original":raw,"repaired":fixed,"repair_dates":dates,"reference":reference,"strategy_eligible":False},allow_nan=False),flush=True)
                   unresolved.append(ticker)
               except Exception as exc:
-                  print(json.dumps({"ticker":ticker,"error_type":type(exc).__name__,"strategy_eligible":False}),flush=True)
+                  print(json.dumps({"ticker":ticker,"error_type":type(exc).__name__,"missing_module":getattr(exc,"name",None) if isinstance(exc,ModuleNotFoundError) else None,"strategy_eligible":False}),flush=True)
                   unresolved.append(ticker)
           # The existing adapter never establishes adjustment/session equivalence.
           # Missing credentials or raw corroboration alone must not pass acceptance.
