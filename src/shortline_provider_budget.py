@@ -24,20 +24,31 @@ def _schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS pilot_provider_blocks (provider TEXT PRIMARY KEY, until REAL NOT NULL)")
 
 
+def provider_available_in_transaction(db: sqlite3.Connection, provider: str, now: float) -> bool:
+    """Check current availability without consuming a call; caller owns transaction.
+
+    This is advisory only. The HTTP layer MUST still reserve immediately before I/O.
+    """
+    _check(provider, now)
+    if not db.in_transaction:
+        raise RuntimeError("provider_transaction_required")
+    maximum, cooldown = LIMITS[provider]
+    _schema(db)
+    blocked = db.execute("SELECT until FROM pilot_provider_blocks WHERE provider=?", (provider,)).fetchone()
+    if blocked and now < blocked[0]:
+        return False
+    count, last = db.execute("SELECT COUNT(*), MAX(created) FROM pilot_provider_calls WHERE provider=? AND created>?", (provider, now-WINDOW)).fetchone()
+    return count < maximum and (last is None or now-last >= cooldown)
+
+
 def reserve_provider_call(db: sqlite3.Connection, provider: str, now: float) -> bool:
     """Reserve atomically and durably before I/O; failed attempts still count."""
     _check(provider, now)
-    maximum, cooldown = LIMITS[provider]
     with db:
         db.execute("BEGIN IMMEDIATE")
-        _schema(db)
-        blocked = db.execute("SELECT until FROM pilot_provider_blocks WHERE provider=?", (provider,)).fetchone()
-        if blocked and now < blocked[0]:
+        if not provider_available_in_transaction(db, provider, now):
             return False
         db.execute("DELETE FROM pilot_provider_calls WHERE provider=? AND created<=?", (provider, now-WINDOW))
-        count, last = db.execute("SELECT COUNT(*), MAX(created) FROM pilot_provider_calls WHERE provider=?", (provider,)).fetchone()
-        if count >= maximum or (last is not None and now-last < cooldown):
-            return False
         db.execute("INSERT INTO pilot_provider_calls VALUES (?,?)", (provider, now))
     return True
 
