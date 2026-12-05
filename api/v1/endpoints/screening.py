@@ -522,6 +522,18 @@ def pilot_history(config: Config = Depends(get_config_dep)):
         return [json.loads(row[0]) for row in db.execute("SELECT payload FROM runs ORDER BY created DESC LIMIT 30")]
 
 
+@router.get("/pilot/ai-history")
+def pilot_ai_history(config: Config = Depends(get_config_dep)):
+    """Read saved research only; no migrations, model calls or signal changes."""
+    _ensure_screening_enabled(config)
+    from src.shortline_ai_history import list_saved_research
+    path = Path(config.database_path).resolve().parent / "shortline_history.sqlite3"
+    try:
+        return list_saved_research(path)
+    except (sqlite3.Error, OSError, ValueError):
+        raise api_error(503, "pilot_ai_history_unavailable", "Saved AI research is unavailable.")
+
+
 @router.post("/pilot/analyze", status_code=202)
 def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_config_dep)):
     _ensure_screening_enabled(config)
