@@ -181,3 +181,41 @@ def test_build_lookup_uses_one_shared_budget(monkeypatch, tmp_path):
     lookup = build_lookup(tmp_path / "stock_analysis.db").__self__
     assert lookup.budget is lookup.discover.discover.budget
     assert lookup.budget.remaining == 6
+
+
+# Minimal fixtures reproducing the observed HKEX response format, 2026-12-05.
+CHINESE_HALT = ("<h1>交易所通告 - 短暫停牌</h1>"
+                "<p>新世界發展有限公司的股份（證券代號：00017）"
+                "和債券（證券代號：04526）將於今天（13/11/2026）"
+                "上午九時正起短暫停止買賣。</p>")
+
+
+def test_live_chinese_format_with_mislabeled_charset():
+    response = Response(CHINESE_HALT)
+    response.encoding = "ISO-8859-1"
+    get = Mock(side_effect=[response, Response(R)])
+    proof = EvidenceLookup(lambda *_:(HALT, RESUME), get=get, sleep=Mock()).lookup(TICKER, DAY)
+    assert proof["verified"] is True
+    assert proof["resume_date"] == "2026-11-16"
+
+
+@pytest.mark.parametrize("body", [
+    CHINESE_HALT.replace("交易所通告", "公司公告"),
+    CHINESE_HALT.replace("00017", "00170"),
+    CHINESE_HALT.replace("上午九時正", "上午十時正"),
+    CHINESE_HALT + "14/11/2026",
+])
+def test_live_chinese_format_rejects_unverified_notice(body):
+    assert parse_notice(body, TICKER, "halt") is None
+
+
+def test_live_search_multicode_html_and_pdf_candidates():
+    def result(title, link):
+        return Response(json.dumps({"result":[
+            {"STOCK_CODE":"00017<br/>04526","TITLE":title,"FILE_LINK":link.replace(".htm",".pdf")},
+            {"STOCK_CODE":"00017<br/>04526","TITLE":title,"FILE_LINK":link},
+            {"STOCK_CODE":"00170<br/>04526","TITLE":title,"FILE_LINK":link.replace("0062","0063").replace("0157","0158")},
+        ]}))
+    get = Mock(side_effect=[result("EXCHANGE NOTICE - TRADING HALT",HALT),
+                            result("EXCHANGE NOTICE - RESUMPTION OF TRADING",RESUME)])
+    assert HKEXDiscovery(get=get,sleep=Mock())(TICKER,DAY) == (HALT,RESUME)
