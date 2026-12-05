@@ -51,6 +51,8 @@ jobs:
           python -m pytest tests/test_hkex_suspension.py tests/test_screening_data_quality.py tests/test_screening_daily_freshness.py tests/test_builtin_screening_engine.py tests/test_screening_api.py tests/test_trading_calendar.py tests/test_shortline_references.py tests/test_shortline_budget_v21.py tests/test_shortline_research_view.py tools/shortline/ -m "not network" -q --tb=short
       - name: Name resolver and research backup regression
         run: python -m pytest tests/test_name_resolver_offline_v21.py tests/test_research_report_backup.py -q --tb=short
+      - name: Pilot provider safety regression
+        run: python -m pytest tests/test_shortline_provider_budget.py tests/test_shortline_provider_http.py -q --tb=short
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
