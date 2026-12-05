@@ -197,3 +197,60 @@ def test_saved_worker_uses_real_http_guard_and_ledger(store,monkeypatch,search_s
     with pytest.raises(ValueError,match="research_already_claimed"):
         run()
     assert active.post.call_count==expected_calls
+
+
+def test_duplicate_does_not_consume_submission_or_provider_slot(store):
+    path,run,saved,search,generate=store
+    run()
+    with pytest.raises(ValueError,match="research_already_claimed"):
+        run()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==1
+        # Provider functions are mocked in this fixture; precheck itself is free.
+        assert db.execute("SELECT COUNT(*) FROM pilot_provider_calls").fetchone()[0]==0
+
+
+@pytest.mark.parametrize("provider",["gemini","tavily"])
+def test_blocked_provider_rolls_back_claim_and_submission(store,provider):
+    from src.shortline_provider_budget import record_provider_status
+    path,run,saved,search,generate=store
+    with closing(sqlite3.connect(path)) as db:
+        record_provider_status(db,provider,NOW.timestamp(),429)
+    with pytest.raises(ValueError,match="research_provider_budget_blocked"):
+        run()
+    with closing(sqlite3.connect(path)) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='pilot_ai_research'").fetchone()
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='usage'").fetchone()
+        assert db.execute("SELECT COUNT(*) FROM pilot_provider_calls").fetchone()[0]==0
+    search.assert_not_called()
+    generate.assert_not_called()
+
+
+def test_distinct_run_submission_cooldown_and_rolling_limit(store):
+    from datetime import timedelta
+    path,run,saved,search,generate=store
+    with closing(sqlite3.connect(path)) as db, db:
+        original=json.loads(db.execute("SELECT payload FROM runs WHERE id=?",(RUN,)).fetchone()[0])
+        for i in range(1,5):
+            rid=f"{i:032x}"
+            db.execute("INSERT INTO runs VALUES (?,?)",(rid,json.dumps(dict(original,run_id=rid))))
+    def submit(i,seconds):
+        return s.run_saved_research(path,f"{i:032x}","0700.HK",
+            gemini_key="fixture-g-secret",tavily_key="fixture-t-secret",
+            model="gemini-fixture",clock=lambda:NOW+timedelta(seconds=seconds))
+    run()
+    with pytest.raises(ValueError,match="research_submission_budget_blocked"):
+        submit(1,59)
+    submit(1,60)
+    submit(2,120)
+    with pytest.raises(ValueError,match="research_submission_budget_blocked"):
+        submit(3,180)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==3
+        assert db.execute("SELECT COUNT(*) FROM pilot_ai_research").fetchone()[0]==3
+    assert search.call_count==3
+    assert generate.call_count==3
+    submit(3,86400)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==3
+        assert db.execute("SELECT COUNT(*) FROM pilot_ai_research").fetchone()[0]==4
