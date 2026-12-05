@@ -10,21 +10,7 @@ from src.shortline_ai_report import prepare_context
 from src.shortline_data_guard import expected_session
 from src.shortline_ai_worker import run_research
 
-# Initial conservative issuer aliases. Not the UI label map or security master.
-ISSUERS = {
-    "0700.HK": ("Tencent", "騰訊控股"),
-    "1810.HK": ("Xiaomi Corporation", "小米集團"),
-    "0316.HK": ("Orient Overseas International", "東方海外國際"),
-    "0762.HK": ("China Unicom", "中國聯通"),
-    "0017.HK": ("New World Development", "新世界發展"),
-    "0005.HK": ("HSBC Holdings", "滙豐控股"),
-    "NVDA": ("NVIDIA",),
-    "MSFT": ("Microsoft",),
-    "TMUS": ("T-Mobile US", "T-Mobile"),
-    "AAPL": ("Apple Inc.",),
-    "BRK-B": ("Berkshire Hathaway",),
-    "HD": ("Home Depot",),
-}
+from src.shortline_issuer_aliases import ISSUERS
 
 
 def _schema(db):
