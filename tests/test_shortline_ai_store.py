@@ -1,0 +1,121 @@
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
+import pytest
+from src import shortline_ai_store as s
+from src import shortline_ai_worker as w
+
+RUN = "a"*32
+DAY = "2026-12-04"
+NOW = datetime(2026,12,5,12,tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def store(tmp_path,monkeypatch):
+    path=tmp_path/"shortline_history.sqlite3"
+    report={"run_id":RUN,"market":"hk","status":"complete","data_quality_status":"Verified",
+            "strategy_eligible":True,"data_session_date":DAY,"universe_size":60,
+            "valid_data_count":60,"bar_date_counts":{DAY:60},"watchlist":[],
+            "candidates":[{"symbol":"0700.HK","bar_date":DAY,"signal":"qualified",
+                "strategy":"shrink_pullback_pilot","raw_close":400,"score":62,
+                "adjusted_ma5":401,"adjusted_ma10":399,"adjusted_ma20":398}]}
+    raw=json.dumps(report)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE runs(id TEXT PRIMARY KEY,payload TEXT)")
+        db.execute("INSERT INTO runs VALUES (?,?)",(RUN,raw))
+    monkeypatch.setattr(s,"expected_session",lambda *_:DAY)
+    monkeypatch.setattr(w,"expected_session",lambda *_:DAY)
+    search=Mock(return_value={"results":[{"title":"Tencent results","url":"https://reuters.com/fixture",
+                  "published_date":"2026-12-04T12:00:00Z"}]})
+    generate=Mock(return_value={"candidates":[{"finishReason":"STOP","content":{
+        "parts":[{"text":'{"observations":["ma_bullish_order"]}'}]}}]})
+    monkeypatch.setattr(w,"search_news",search)
+    monkeypatch.setattr(w,"generate_report",generate)
+    def run(symbol="0700.HK"):
+        return s.run_saved_research(path,RUN,symbol,gemini_key="fixture-g-secret",
+            tavily_key="fixture-t-secret",model="gemini-fixture",clock=lambda:NOW)
+    def saved():
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT payload FROM runs WHERE id=?",(RUN,)).fetchone()[0]==raw
+            return db.execute("SELECT status,payload FROM pilot_ai_research").fetchall()
+    return path,run,saved,search,generate
+
+
+def test_save_actual_worker_result(store):
+    path,run,saved,search,generate=store
+    result=run()
+    rows=saved()
+    assert rows[0][0]=="complete"
+    assert json.loads(rows[0][1])==result
+    assert result["status"]=="model_validated"
+    assert result["signal_promotion"] is False
+    assert "fixture-g-secret" not in rows[0][1]
+    assert "fixture-t-secret" not in rows[0][1]
+    search.assert_called_once()
+    generate.assert_called_once()
+
+
+def test_duplicate_refused_after_reopen(store):
+    path,run,saved,search,generate=store
+    run()
+    with pytest.raises(ValueError,match="research_already_claimed"):
+        run()
+    assert len(saved())==1
+    search.assert_called_once()
+    generate.assert_called_once()
+
+
+def test_concurrent_duplicate(store):
+    path,run,saved,search,generate=store
+    def attempt(_):
+        try:
+            run()
+            return True
+        except ValueError as e:
+            assert str(e)=="research_already_claimed"
+            return False
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(attempt,range(4)))==1
+    search.assert_called_once()
+    generate.assert_called_once()
+
+
+def test_stale_refused_before_provider(store,monkeypatch):
+    path,run,saved,search,generate=store
+    monkeypatch.setattr(s,"expected_session",lambda *_:"2026-12-07")
+    with pytest.raises(ValueError):
+        run()
+    search.assert_not_called()
+    generate.assert_not_called()
+
+
+def test_unknown_alias_refused(store):
+    path,run,saved,search,generate=store
+    with pytest.raises(ValueError,match="issuer_alias_unavailable"):
+        run("UNKNOWN.HK")
+    search.assert_not_called()
+    generate.assert_not_called()
+
+
+def test_failure_claim_not_retried(store):
+    path,run,saved,search,generate=store
+    search.side_effect=RuntimeError("fixture error")
+    with pytest.raises(RuntimeError):
+        run()
+    assert saved()==[("failed",None)]
+    with pytest.raises(ValueError,match="research_already_claimed"):
+        run()
+    search.assert_called_once()
+    generate.assert_not_called()
+
+
+def test_credential_echo_not_persisted(store,monkeypatch):
+    path,run,saved,search,generate=store
+    monkeypatch.setattr(s,"run_research",lambda *a,**k:{"value":"fixture-g-secret"})
+    with pytest.raises(ValueError,match="credential_echo_refused"):
+        run()
+    assert saved()==[("failed",None)]
