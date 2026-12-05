@@ -1851,7 +1851,8 @@ describe('DecisionSignalsPage', () => {
         pageSize: 20,
       }));
     });
-    expect(screen.getByText('共 20 条信号')).toBeInTheDocument();
+    expect(await screen.findByText('共 20 条信号')).toBeInTheDocument();
+    expect(await screen.findByText('贵州茅台')).toBeInTheDocument();
     expect(screen.queryByText('暂无决策信号')).not.toBeInTheDocument();
   });
 
