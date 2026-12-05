@@ -63,7 +63,7 @@ def parse_notice(html, ticker, kind):
         zh = r"上午九時正(?:起)?恢復買賣"
     if english and not (re.search(en, text, re.I) and re.search(action, text, re.I)):
         return None
-    if not english and not re.search(zh, text):
+    if not english and not (re.search(r"交易所通告\s*[-–－]\s*(?:短暫停牌|停牌|恢復買賣|復牌)", text) and re.search(zh, text)):
         return None
     dates = re.findall(r"\b(\d{2}/\d{2}/\d{4})\b", text)
     if len(set(dates)) != 1:
@@ -126,7 +126,14 @@ class EvidenceLookup:
                     raw.extend(chunk)
                     if len(raw) > _MAX_BYTES:
                         return None
-                return bytes(raw).decode(response.encoding or "utf-8", errors="strict")
+                # HKEX HTML can omit a charset; requests then defaults to Latin-1.
+                try:
+                    return bytes(raw).decode("utf-8-sig", errors="strict")
+                except UnicodeDecodeError:
+                    encoding = response.encoding
+                    if not encoding or encoding.lower() in {"iso-8859-1", "latin-1"}:
+                        return None
+                    return bytes(raw).decode(encoding, errors="strict")
         except (requests.RequestException, UnicodeError, ValueError, LookupError):
             return None
 
@@ -249,7 +256,8 @@ class HKEXDiscovery:
             for row in rows:
                 if not isinstance(row, dict):
                     continue
-                if str(row.get("STOCK_CODE", "")).strip() != code:
+                codes = re.split(r"<br\s*/?>", str(row.get("STOCK_CODE", "")), flags=re.I)
+                if code not in {item.strip() for item in codes}:
                     continue
                 if title not in str(row.get("TITLE", "")).upper():
                     continue
