@@ -78,7 +78,7 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
 for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
  test(`HK suspension remains strategy ineligible at ${viewport.width}x${viewport.height}`,async({page})=>{
   const writes:string[]=[];
-  const report={run_id:'hk-suspension',market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-03',created_at:1796250000,valid_data_count:57,universe_size:60,data_integrity_count:58,strategy_eligible_count:57,selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-03',data_recovery:[{symbol:'0017.HK',status:'Confirmed Suspension',reason:'confirmed_suspension',dates:['2026-11-13'],strategy_eligible:false,evidence:[{halt_url:'https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm',resume_url:'https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1116/2026111600157.htm',halt_date:'2026-11-13',resume_date:'2026-11-16',source:'HKEX',verified:true}]},{symbol:'0762.HK',status:'Provisional',reason:'repair_basis_unverified',strategy_eligible:false},{symbol:'0316.HK',status:'Provisional',reason:'repair_basis_unverified',repaired_bars:1,strategy_eligible:false,reference:{status:'raw_match_basis_unverified'}}]};
+  const report={run_id:'hk-suspension',data_failures:{'0017.HK':'missing_ticker','0762.HK':'missing_ticker','0316.HK':'missing_ticker'},market:'hk',mode:'auto',status:'partial_data',cutoff:'2026-12-03',created_at:1796250000,valid_data_count:57,universe_size:60,data_integrity_count:58,strategy_eligible_count:57,selected_fallback:null,candidates:[],watchlist:[],data_quality_status:'Invalid',strategy_eligible:false,data_session_date:'2026-12-03',data_recovery:[{symbol:'0017.HK',status:'Confirmed Suspension',reason:'confirmed_suspension',dates:['2026-11-13'],strategy_eligible:false,evidence:[{halt_url:'https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm',resume_url:'https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1116/2026111600157.htm',halt_date:'2026-11-13',resume_date:'2026-11-16',source:'HKEX',verified:true}]},{symbol:'0762.HK',status:'Provisional',reason:'repair_basis_unverified',strategy_eligible:false},{symbol:'0316.HK',status:'Provisional',reason:'repair_basis_unverified',repaired_bars:1,strategy_eligible:false,reference:{status:'raw_match_basis_unverified'}}]};
   await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
   await page.route('**/api/**',async route=>{
    const path=new URL(route.request().url()).pathname;
@@ -105,6 +105,11 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   await expect(pilot.getByText('Data integrity coverage: 58/60',{exact:true})).toBeVisible();
   await expect(pilot.getByText('Strategy eligibility coverage: 57/60',{exact:true})).toBeVisible();
   await expect(pilot.getByText(/Confirmed Suspension; strategy ineligible/)).toBeVisible();
+  await pilot.getByText('Data unavailable (3)',{exact:true}).click();
+  await expect(pilot.getByText(/0017.HK: Confirmed historical suspension; strategy ineligible/)).toBeVisible();
+  await expect(pilot.getByText(/0762.HK: Repaired price basis unverified/)).toBeVisible();
+  await expect(pilot.getByText(/0316.HK: Repaired price basis unverified/)).toBeVisible();
+  await expect(pilot.getByText('(Raw diagnostic: missing_ticker)',{exact:true})).toHaveCount(3);
   await expect(pilot.getByRole('link',{name:'Halt notice 2026-11-13'})).toHaveAttribute('href','https://www1.hkexnews.hk/listedco/listconews/sehk/2026/1113/2026111300062_c.htm');
   await expect(pilot.getByRole('link',{name:'Resumption notice 2026-11-16'})).toBeVisible();
   await expect(pilot.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
