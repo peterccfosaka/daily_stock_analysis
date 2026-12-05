@@ -60,7 +60,7 @@ jobs:
               app = FastAPI()
               app.include_router(ep.router)
               app.dependency_overrides[get_config_dep] = lambda:config
-              paths = {r.path for r in app.routes}
+              paths = set(app.openapi()["paths"])
               run_path = next(p for p in paths if p.endswith("/pilot/run"))
               prefix = run_path.removesuffix("/run")
               with TestClient(app) as client:
