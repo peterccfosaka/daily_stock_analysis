@@ -1,0 +1,23 @@
+name: Screening research backup acceptance
+on:
+  push:
+    branches: [screening-webui-v2.1]
+    paths:
+      - 'scripts/research-report-backup.py'
+      - 'tests/test_research_report_backup.py'
+      - '.github/workflows/screening-research-backup.yml'
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Research report backup and restore security
+        run: python tests/test_research_report_backup.py -v
