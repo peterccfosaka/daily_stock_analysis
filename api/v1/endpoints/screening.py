@@ -557,19 +557,39 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         blocked = provider_preflight(config)
         if blocked is not None:
             raise api_error(503, blocked, "Pilot AI analysis is unavailable until provider and runtime safety checks pass.")
-        from src.shortline_budget_v21 import reserve_submission
-        # Persist the slot before dispatch, including if dispatch later fails.
-        # This bounds requests from this entry across process restarts.
-        if not reserve_submission(db, time.time()):
-            raise api_error(429, "pilot_budget", "Pilot limit: 3 submissions per rolling 24 hours and 60 seconds apart.")
-        code = request.symbol
-        if report["market"] == "hk":
-            code = "hk" + code.removesuffix(".HK").zfill(5)
-        accepted, duplicates = queue.submit_tasks_batch([code], report_type="detailed", notify=False, force_refresh=False)
-        if not accepted:
-            raise api_error(409, "pilot_duplicate", "Stock analysis already queued.")
-        _pilot_analysis = accepted[0].task_id
-        return {"task_id": _pilot_analysis, "stock_code": code}
+        # The independent store owns the atomic submission reservation and
+        # duplicate claim. Never reserve here or route to the shared analyzer.
+        from src.shortline_ai_store import run_saved_research
+        from src.shortline_issuer_aliases import ISSUERS
+        if request.symbol not in ISSUERS:
+            raise api_error(422, "pilot_issuer_unavailable", "Issuer research mapping unavailable.")
+        path = Path(config.database_path).resolve().parent / "shortline_history.sqlite3"
+        gemini_key = next((k.strip() for k in config.gemini_api_keys if isinstance(k,str) and k.strip()), "")
+        tavily_key = next((k.strip() for k in config.tavily_api_keys if isinstance(k,str) and k.strip()), "")
+        model = config.litellm_model.removeprefix("gemini/")
+        run_id, symbol = request.run_id, request.symbol
+
+        def research_task():
+            # Keep the gate at execution as well as submission. Public dispatch
+            # stays disabled until explicit runtime acceptance is implemented.
+            try:
+                if provider_preflight(config) is not None:
+                    raise RuntimeError("pilot_ai_disabled")
+                result = run_saved_research(path,run_id,symbol,
+                    gemini_key=gemini_key,tavily_key=tavily_key,model=model)
+                # Shared task events carry only a pointer, never provider data.
+                return {"run_id":run_id,"symbol":symbol,"status":result["status"]}
+            except Exception:
+                raise RuntimeError("pilot_research_failed") from None
+
+        try:
+            task = queue.submit_background_task(research_task, stock_code=symbol,
+                stock_name=symbol, report_type="shortline_ai_research")
+        except Exception:
+            raise api_error(503, "pilot_dispatch_failed", "Research task could not be queued.") from None
+        _pilot_analysis = task.task_id
+        return {"task_id": _pilot_analysis, "stock_code": symbol}
+
 
 @router.get("/pilot/research")
 def pilot_research(market: Literal["hk", "us"] = "hk",
