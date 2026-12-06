@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { historyApi } from '../../api/history';
 import type { ReportLanguage } from '../../types/analysis';
 import { copyTextToClipboard } from '../../utils/clipboard';
@@ -60,7 +60,8 @@ export const ReportMarkdownPanel: React.FC<ReportMarkdownPanelProps> = ({
     };
   }, []);
 
-  useEffect(() => {
+  // Invalidate a previous content version before the new copy buttons are interactive.
+  useLayoutEffect(() => {
     copyTokenRef.current += 1;
     if (copyResetTimerRef.current !== null) {
       window.clearTimeout(copyResetTimerRef.current);
