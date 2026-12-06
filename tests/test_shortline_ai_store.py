@@ -254,3 +254,60 @@ def test_distinct_run_submission_cooldown_and_rolling_limit(store):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==3
         assert db.execute("SELECT COUNT(*) FROM pilot_ai_research").fetchone()[0]==4
+
+
+@pytest.mark.parametrize("enabled",[False,True])
+def test_public_dispatch_uses_only_guarded_worker(store,monkeypatch,enabled):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.v1.endpoints import screening as endpoint
+    from src import shortline_ai_preflight as preflight
+    from src import shortline_data_guard as guard
+
+    path,run,saved,search,generate=store
+    config=SimpleNamespace(database_path=str(path.parent/"stock_analysis.db"),
+        screening_enabled=True,gemini_api_keys=["fixture-g-secret"],
+        tavily_api_keys=["fixture-t-secret"],litellm_model="gemini/gemini-fixture")
+    queue=Mock()
+    queue.submit_background_task.return_value=SimpleNamespace(task_id="fixture-task")
+    monkeypatch.setattr(endpoint,"get_task_queue",lambda:queue)
+    monkeypatch.setattr(endpoint,"_pilot_analysis",None)
+    monkeypatch.setattr(guard,"expected_session",lambda *_:DAY)
+    # Explicitly simulate future acceptance only inside this test.
+    gate=Mock(return_value=None if enabled else "pilot_ai_disabled")
+    monkeypatch.setattr(preflight,"provider_preflight",gate)
+    real_run=s.run_saved_research
+    worker=Mock(side_effect=lambda *a,**kw:real_run(*a,**kw,clock=lambda:NOW))
+    monkeypatch.setattr(s,"run_saved_research",worker)
+    app=FastAPI()
+    app.include_router(endpoint.router,prefix="/api/v1/screening")
+    app.dependency_overrides[endpoint.get_config_dep]=lambda:config
+    with TestClient(app) as client:
+        response=client.post("/api/v1/screening/pilot/analyze",
+                             json={"run_id":RUN,"symbol":"0700.HK"})
+        assert response.status_code==(202 if enabled else 503),response.text
+    queue.submit_tasks_batch.assert_not_called()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==0
+    worker.assert_not_called()
+    if not enabled:
+        queue.submit_background_task.assert_not_called()
+        search.assert_not_called()
+        generate.assert_not_called()
+        return
+    queue.submit_background_task.assert_called_once()
+    task=queue.submit_background_task.call_args.args[0]
+    assert queue.submit_background_task.call_args.kwargs["report_type"]=="shortline_ai_research"
+    gate.return_value="pilot_ai_disabled"
+    with pytest.raises(RuntimeError,match="pilot_research_failed"):
+        task()
+    worker.assert_not_called()
+    gate.return_value=None
+    assert task()=={"run_id":RUN,"symbol":"0700.HK","status":"model_validated"}
+    worker.assert_called_once()
+    search.assert_called_once()
+    generate.assert_called_once()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==1
+    assert saved()[0][0]=="complete"
