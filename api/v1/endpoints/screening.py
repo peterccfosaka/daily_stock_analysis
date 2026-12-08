@@ -579,6 +579,13 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
                     gemini_key=gemini_key,tavily_key=tavily_key,model=model)
                 # Shared task events carry only a pointer, never provider data.
                 return {"run_id":run_id,"symbol":symbol,"status":result["status"]}
+            except ValueError as exc:
+                # Expose only known local rejection codes, never provider text.
+                code = str(exc)
+                if code in ("research_already_claimed", "research_provider_budget_blocked",
+                            "research_submission_budget_blocked"):
+                    raise RuntimeError(code) from None
+                raise RuntimeError("pilot_research_failed") from None
             except Exception:
                 raise RuntimeError("pilot_research_failed") from None
 
@@ -589,6 +596,34 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
             raise api_error(503, "pilot_dispatch_failed", "Research task could not be queued.") from None
         _pilot_analysis = task.task_id
         return {"task_id": _pilot_analysis, "stock_code": symbol}
+
+
+@router.get("/pilot/ai-tasks/{task_id}")
+def pilot_ai_task_status(task_id: str, config: Config = Depends(get_config_dep)):
+    """Project only safe task state; saved reports are read via ai-history."""
+    _ensure_screening_enabled(config)
+    if len(task_id) > 64:
+        raise api_error(404, "pilot_ai_task_not_found", "Research task unavailable; check saved history.")
+    task = get_task_queue().get_task(task_id)
+    if task is None or task.report_type != "shortline_ai_research":
+        raise api_error(404, "pilot_ai_task_not_found", "Research task unavailable; check saved history.")
+    state = task.status.value
+    outcome = None
+    error = None
+    if state == "completed":
+        result = task.result if isinstance(task.result, dict) else {}
+        outcome = result.get("status")
+        if outcome not in ("model_validated", "deterministic_fallback"):
+            state, outcome, error = "failed", None, "pilot_research_failed"
+    elif state == "failed":
+        error = task.error if task.error in (
+            "research_already_claimed", "research_provider_budget_blocked",
+            "research_submission_budget_blocked", "pilot_research_failed",
+        ) else "pilot_research_failed"
+    elif state not in ("pending", "processing", "cancel_requested", "cancelled"):
+        state, error = "failed", "pilot_research_failed"
+    return {"status": state, "outcome": outcome, "error": error,
+            "read_only": True}
 
 
 @router.get("/pilot/research")
