@@ -564,19 +564,26 @@ def pilot_analyze(request: PilotAnalysisRequest, config: Config = Depends(get_co
         if request.symbol not in ISSUERS:
             raise api_error(422, "pilot_issuer_unavailable", "Issuer research mapping unavailable.")
         path = Path(config.database_path).resolve().parent / "shortline_history.sqlite3"
-        gemini_key = next((k.strip() for k in config.gemini_api_keys if isinstance(k,str) and k.strip()), "")
-        tavily_key = next((k.strip() for k in config.tavily_api_keys if isinstance(k,str) and k.strip()), "")
-        model = config.litellm_model.removeprefix("gemini/")
+        from src.shortline_ai_credentials import read_pilot_credentials
+        try:
+            credentials = read_pilot_credentials(config)
+        except ValueError:
+            raise api_error(503, "pilot_credential_config", "Invalid pilot credential configuration.") from None
         run_id, symbol = request.run_id, request.symbol
 
         def research_task():
             # Keep the gate at execution as well as submission. Public dispatch
             # stays disabled until explicit runtime acceptance is implemented.
             try:
-                if provider_preflight(config) is not None:
+                current = get_config_dep()
+                if provider_preflight(current) is not None:
                     raise RuntimeError("pilot_ai_disabled")
+                if (read_pilot_credentials(current) != credentials
+                        or Path(current.database_path).resolve().parent / "shortline_history.sqlite3" != path):
+                    raise RuntimeError("pilot_configuration_changed")
                 result = run_saved_research(path,run_id,symbol,
-                    gemini_key=gemini_key,tavily_key=tavily_key,model=model)
+                    gemini_key=credentials.gemini_key,tavily_key=credentials.tavily_key,
+                    model=credentials.model)
                 # Shared task events carry only a pointer, never provider data.
                 return {"run_id":run_id,"symbol":symbol,"status":result["status"]}
             except ValueError as exc:
