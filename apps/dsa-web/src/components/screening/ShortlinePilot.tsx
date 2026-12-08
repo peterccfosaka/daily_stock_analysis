@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import apiClient from '../../api';
-import { toApiErrorMessage } from '../../api/error';
+import { toApiErrorMessage, isApiRequestError } from '../../api/error';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import PilotReferences from './PilotReferences';
 import PilotAiHistory from './PilotAiHistory';
@@ -50,6 +50,16 @@ export default function ShortlinePilot(){
    research_provider_budget_blocked:t('供應商額度或冷卻限制，未提交分析','Provider budget or cooldown blocked submission'),
    research_submission_budget_blocked:t('分析提交額度或間隔限制','Submission budget or cooldown reached'),
    unavailable:t('任務狀態未能確認，請手動查看研究歷史；不會自動重試','Task status unconfirmed; check saved history manually. No automatic retry.'),
+   pilot_ai_disabled:t('AI 研究尚未啟用','AI research is not enabled'),
+   pilot_runtime_guard_pending:t('AI 安全驗收尚未完成','AI safety acceptance is pending'),
+   pilot_gemini_missing:t('Gemini 尚未配置','Gemini is not configured'),
+   pilot_tavily_missing:t('Tavily 尚未配置','Tavily is not configured'),
+   pilot_provider_config:t('供應商設定未通過安全檢查','Provider configuration rejected'),
+   pilot_busy:t('已有研究任務進行中','A research task is already active'),
+   pilot_data_unverified:t('數據尚未核實或已過期，請重新篩選','Data stale or unverified; run a fresh scan'),
+   pilot_not_qualified:t('此股票不符合研究資格','Candidate not eligible for research'),
+   pilot_dispatch_failed:t('任務未能派發','Research dispatch failed'),
+   pilot_research_failed:t('研究未完成，請查看研究歷史','Research did not complete; check saved history'),
    failed:t('研究未完成，請查看研究歷史','Research did not complete; check saved history')
  } as Record<string,string>)[code]??t('研究狀態未能確認','Research status unconfirmed');
  useEffect(()=>{
@@ -93,7 +103,7 @@ export default function ShortlinePilot(){
  try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});
  if(typeof data.task_id!=='string'||!data.task_id){setAiState('unavailable');return}
  setAiTask(data.task_id);setAiState('pending');
- }catch{setAiState('failed')}finally{setBusy(false)}};
+ }catch(e){setAiState(isApiRequestError(e)?e.parsedError.code||'failed':'failed')}finally{setBusy(false)}};
 
  const csv=()=>{if(!report||!eligible)return;
  const keys=['symbol','strategy','signal','score','raw_close','bar_date','adjusted_ma5','adjusted_ma10','adjusted_ma20','volume_ratio_prior20','daily_volatility_pct','rsi14','macd_adjusted','macd_signal_adjusted','macd_histogram_adjusted','atr14_raw','atr_pct','risk_reference_close','illustrative_stop','prior20_resistance','reward_risk_ratio','risk_status','unmet_conditions'] as const;
