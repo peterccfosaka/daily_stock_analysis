@@ -283,6 +283,8 @@ def test_public_dispatch_uses_only_guarded_worker(store,monkeypatch,enabled):
     app=FastAPI()
     app.include_router(endpoint.router,prefix="/api/v1/screening")
     app.dependency_overrides[endpoint.get_config_dep]=lambda:config
+    current=SimpleNamespace(**vars(config))
+    monkeypatch.setattr(endpoint,"get_config_dep",lambda:current)
     with TestClient(app) as client:
         response=client.post("/api/v1/screening/pilot/analyze",
                              json={"run_id":RUN,"symbol":"0700.HK"})
@@ -304,6 +306,16 @@ def test_public_dispatch_uses_only_guarded_worker(store,monkeypatch,enabled):
         task()
     worker.assert_not_called()
     gate.return_value=None
+    current.gemini_api_keys=["rotated-fixture-key"]
+    with pytest.raises(RuntimeError,match="pilot_research_failed"):
+        task()
+    worker.assert_not_called()
+    current.gemini_api_keys=config.gemini_api_keys
+    current.database_path=str(path.parent/"other"/"stock_analysis.db")
+    with pytest.raises(RuntimeError,match="pilot_research_failed"):
+        task()
+    worker.assert_not_called()
+    current.database_path=config.database_path
     assert task()=={"run_id":RUN,"symbol":"0700.HK","status":"model_validated"}
     worker.assert_called_once()
     search.assert_called_once()
