@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 from requests.adapters import HTTPAdapter
 
+from src.shortline_ai_readiness import emergency_stop
 from src.shortline_ai_credentials import valid_key, valid_model
 from src.shortline_provider_budget import reserve_provider_call, record_provider_status
 
@@ -24,6 +25,8 @@ class ProviderError(RuntimeError):
 
 
 def _post(db_path: Path, provider: str, url: str, key: str, payload: dict) -> dict:
+    if emergency_stop(db_path):
+        raise ProviderError("pilot_emergency_stop")
     if not valid_key(key):
         raise ProviderError("invalid_credential")
     prefix = "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -48,6 +51,8 @@ def _post(db_path: Path, provider: str, url: str, key: str, payload: dict) -> di
         with requests.Session() as session:
             session.trust_env = False
             session.mount("https://", HTTPAdapter(max_retries=0))
+            if emergency_stop(db_path):
+                raise ProviderError("pilot_emergency_stop")
             with session.post(url, data=raw, headers=headers, timeout=(5, 30),
                               allow_redirects=False, stream=True, verify=True) as response:
                 status = response.status_code
