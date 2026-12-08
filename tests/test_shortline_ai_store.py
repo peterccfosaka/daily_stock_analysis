@@ -311,3 +311,44 @@ def test_public_dispatch_uses_only_guarded_worker(store,monkeypatch,enabled):
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==1
     assert saved()[0][0]=="complete"
+
+
+@pytest.mark.parametrize("state,outcome,error,expected",[
+    ("pending",None,None,("pending",None,None)),
+    ("processing",None,None,("processing",None,None)),
+    ("completed","model_validated",None,("completed","model_validated",None)),
+    ("completed","deterministic_fallback",None,("completed","deterministic_fallback",None)),
+    ("completed","unexpected",None,("failed",None,"pilot_research_failed")),
+    ("failed",None,"research_provider_budget_blocked",("failed",None,"research_provider_budget_blocked")),
+    ("failed",None,"fixture secret",("failed",None,"pilot_research_failed")),
+    ("cancel_requested",None,None,("cancel_requested",None,None)),
+    ("cancelled",None,None,("cancelled",None,None)),
+])
+def test_ai_task_status_projection(monkeypatch,state,outcome,error,expected):
+    from types import SimpleNamespace
+    from api.v1.endpoints import screening as endpoint
+    task=SimpleNamespace(report_type="shortline_ai_research",
+        status=SimpleNamespace(value=state),result={"status":outcome,"private":"fixture secret"},
+        error=error)
+    queue=Mock()
+    queue.get_task.return_value=task
+    monkeypatch.setattr(endpoint,"get_task_queue",lambda:queue)
+    result=endpoint.pilot_ai_task_status("fixture-task",SimpleNamespace(screening_enabled=True))
+    assert (result["status"],result["outcome"],result["error"])==expected
+    assert result["read_only"] is True
+    assert "fixture secret" not in str(result)
+    queue.submit_tasks_batch.assert_not_called()
+    queue.submit_background_task.assert_not_called()
+
+
+@pytest.mark.parametrize("task",[None,"shortline_pilot","detailed"])
+def test_ai_task_status_refuses_other_tasks(monkeypatch,task):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from api.v1.endpoints import screening as endpoint
+    queue=Mock()
+    queue.get_task.return_value=None if task is None else SimpleNamespace(report_type=task)
+    monkeypatch.setattr(endpoint,"get_task_queue",lambda:queue)
+    with pytest.raises(HTTPException) as exc:
+        endpoint.pilot_ai_task_status("fixture-task",SimpleNamespace(screening_enabled=True))
+    assert exc.value.status_code==404
