@@ -11,6 +11,7 @@ from src.shortline_data_guard import expected_session
 from src.shortline_ai_worker import run_research
 
 from src.shortline_issuer_aliases import ISSUERS
+from src.shortline_ai_credentials import valid_key, valid_model
 from src.shortline_budget_v21 import reserve_submission_in_transaction
 from src.shortline_provider_budget import provider_available_in_transaction
 
@@ -43,10 +44,10 @@ def run_saved_research(path: Path, run_id: str, symbol: str, *,
         raise ValueError("invalid_run_id")
     if not isinstance(symbol,str) or symbol not in ISSUERS:
         raise ValueError("issuer_alias_unavailable")
-    if not isinstance(model, str) or not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", model):
+    if not valid_model(model):
         raise ValueError("invalid_model")
     for key in (gemini_key,tavily_key):
-        if not isinstance(key,str) or not key or any(c.isspace() for c in key):
+        if not valid_key(key):
             raise ValueError("invalid_credential")
     if not path.is_file() or path.is_symlink():
         raise ValueError("missing_or_unsafe_pilot_db")
