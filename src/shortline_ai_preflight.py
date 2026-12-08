@@ -5,22 +5,20 @@ free tier, bound provider calls, or guarantee the downstream worker's routing.
 Keep submissions disabled until those controls are independently verified.
 """
 import os
-import re
+from src.shortline_ai_credentials import read_pilot_credentials
 
 
 def provider_preflight(config) -> str | None:
     """Return a stable, secret-free rejection reason, or None."""
     if os.environ.get("DSA_PILOT_AI_ENABLED", "").strip().lower() != "true":
         return "pilot_ai_disabled"
-    if not any(isinstance(k, str) and k.strip() for k in getattr(config, "gemini_api_keys", []) or []):
-        return "pilot_gemini_missing"
-    if not any(isinstance(k, str) and k.strip() for k in getattr(config, "tavily_api_keys", []) or []):
-        return "pilot_tavily_missing"
+    try:
+        credentials = read_pilot_credentials(config)
+    except ValueError as exc:
+        return str(exc)
     if getattr(config, "llm_transport_mode", None) != "litellm":
         return "pilot_provider_config"
-    model = getattr(config, "litellm_model", "")
-    if not isinstance(model, str) or not re.fullmatch(r"gemini/gemini-[a-zA-Z0-9._-]+", model):
-        return "pilot_provider_config"
+    model = "gemini/" + credentials.model
     # Disallow alternative routing layers until reviewed.
     if (getattr(config, "agent_mode", False)
             or getattr(config, "llm_models_source", None) != "legacy_env"
@@ -45,6 +43,5 @@ def provider_preflight(config) -> str | None:
                   "brave_api_keys", "serpapi_keys"):
         if getattr(config, field, None):
             return "pilot_provider_config"
-    # Configuration alone is insufficient: the shared worker does not yet
-    # enforce a pilot-specific provider-call budget or pinned routing.
+    # Keep the public gate closed until runtime acceptance is complete.
     return "pilot_runtime_guard_pending"
