@@ -5,11 +5,17 @@ free tier, bound provider calls, or guarantee the downstream worker's routing.
 Keep submissions disabled until those controls are independently verified.
 """
 import os
+from pathlib import Path
+from src.shortline_ai_readiness import emergency_stop
 from src.shortline_ai_credentials import read_pilot_credentials
 
 
 def provider_preflight(config) -> str | None:
     """Return a stable, secret-free rejection reason, or None."""
+    database = getattr(config, "database_path", None)
+    path = Path(database).resolve().parent / "shortline_history.sqlite3" if database else None
+    if emergency_stop(path):
+        return "pilot_emergency_stop"
     if os.environ.get("DSA_PILOT_AI_ENABLED", "").strip().lower() != "true":
         return "pilot_ai_disabled"
     try:
