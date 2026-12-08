@@ -38,6 +38,37 @@ export default function ShortlinePilot(){
  const [layout,setLayout]=useState<'cards'|'table'>('cards');
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [aiTask,setAiTask]=useState(''),[aiState,setAiState]=useState(''),[aiSymbol,setAiSymbol]=useState('');
+ const aiMessage=(code:string)=>({
+   pending:t('研究任務排隊中','Research queued'),
+   processing:t('研究任務執行中','Research running'),
+   cancel_requested:t('正在等待取消','Cancellation requested'),
+   cancelled:t('研究任務已取消','Research cancelled'),
+   model_validated:t('研究已保存；模型輸出通過結構檢查','Research saved; model output validated'),
+   deterministic_fallback:t('研究已保存；程式摘要，非 AI 分析','Research saved; deterministic summary, not AI analysis'),
+   research_already_claimed:t('此股票研究已登記，請查看研究歷史','Research already claimed; check saved history'),
+   research_provider_budget_blocked:t('供應商額度或冷卻限制，未提交分析','Provider budget or cooldown blocked submission'),
+   research_submission_budget_blocked:t('分析提交額度或間隔限制','Submission budget or cooldown reached'),
+   unavailable:t('任務狀態未能確認，請手動查看研究歷史；不會自動重試','Task status unconfirmed; check saved history manually. No automatic retry.'),
+   failed:t('研究未完成，請查看研究歷史','Research did not complete; check saved history')
+ } as Record<string,string>)[code]??t('研究狀態未能確認','Research status unconfirmed');
+ useEffect(()=>{
+   if(!aiTask)return;
+   let disposed=false,attempts=0;let timer:ReturnType<typeof setTimeout>;
+   const poll=async()=>{try{
+     const {data}=await apiClient.get(base+'/ai-tasks/'+encodeURIComponent(aiTask));
+     if(disposed)return;
+     attempts++;
+     if(data.status==='completed'){
+       setAiState(['model_validated','deterministic_fallback'].includes(data.outcome)?data.outcome:'failed');setAiTask('');
+     }else if(data.status==='failed'||data.status==='cancelled'){
+       setAiState(data.status==='cancelled'?'cancelled':data.error||'failed');setAiTask('');
+     }else if(['pending','processing','cancel_requested'].includes(data.status)&&attempts<60){
+       setAiState(data.status);timer=setTimeout(poll,3000);
+     }else{setAiState('unavailable');setAiTask('')}
+   }catch{if(!disposed){setAiState('unavailable');setAiTask('')}}};
+   void poll();return()=>{disposed=true;clearTimeout(timer)};
+ },[aiTask]);
  const refresh=useCallback(async()=>{try{const {data}=await apiClient.get<Report[]>(base+'/history');if(!Array.isArray(data)){setHistory([]);setError('Unable to load HK/US history: invalid response.');return;}setHistory(data.filter(r=>r&&typeof r.run_id==='string'&&typeof r.market==='string'&&Array.isArray(r.candidates)&&Array.isArray(r.watchlist)))}catch{setError('Unable to load HK/US history.')}},[]);
  useEffect(()=>{void refresh()},[refresh]);
  useEffect(()=>{
@@ -57,20 +88,25 @@ export default function ShortlinePilot(){
    if(data.result){setHistorical(false);setReport(data.result);setNotice('Cached result');void refresh()}else setTask(data.task_id);
  }catch(e){setError(toApiErrorMessage(e, 'Scan request failed'))}finally{setBusy(false)}};
  const eligible=!!report&&!historical&&!busy&&!task&&report.market===market&&report.mode===mode&&report.data_quality_status==='Verified'&&report.strategy_eligible===true&&report.status==='complete';
- const analyze=async(row:Row)=>{if(!report||!eligible||!window.confirm('Submit one detailed analysis using your configured AI and search providers? No Telegram notification.'))return;
- setBusy(true);setError('');try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});setNotice('Analysis queued: '+data.stock_code+' — view the main analysis task list.')}catch(e){setError(toApiErrorMessage(e, 'Analysis request failed'))}finally{setBusy(false)}};
+ const analyze=async(row:Row)=>{if(!report||!eligible||aiTask||!window.confirm(t('提交一次獨立研究？可能消耗 AI 及搜尋額度，不會發送 Telegram 通知。','Submit one independent research task? AI and search quota may be consumed. No Telegram notification.')))return;
+ setBusy(true);setError('');setNotice('');setAiState('');setAiSymbol(row.symbol);
+ try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});
+ if(typeof data.task_id!=='string'||!data.task_id){setAiState('unavailable');return}
+ setAiTask(data.task_id);setAiState('pending');
+ }catch{setAiState('failed')}finally{setBusy(false)}};
+
  const csv=()=>{if(!report||!eligible)return;
  const keys=['symbol','strategy','signal','score','raw_close','bar_date','adjusted_ma5','adjusted_ma10','adjusted_ma20','volume_ratio_prior20','daily_volatility_pct','rsi14','macd_adjusted','macd_signal_adjusted','macd_histogram_adjusted','atr14_raw','atr_pct','risk_reference_close','illustrative_stop','prior20_resistance','reward_risk_ratio','risk_status','unmet_conditions'] as const;
  const escape=(v:unknown)=>'"'+String(v??'').replace(/"/g,'""')+'"';
  const rows=[...report.candidates,...report.watchlist].map(r=>keys.map(k=>escape(r[k])).join(','));
  const url=URL.createObjectURL(new Blob(['\ufeff'+[keys.join(','),...rows].join('\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='shortline-'+report.market+'-'+report.cutoff+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
- const table=(rows:Row[],qualified:boolean)=><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{['#','Code','Strategy','Score','Close','Date','MA5','MA10','MA20','Volume ratio','Volatility %','RSI / MACD histogram','ATR / scenario risk','Action / reason'].map(x=><th key={x} className="p-2 text-left">{x}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.symbol} className="border-t border-border">{[i+1,r.symbol,strategyName(r.strategy),r.score,r.raw_close,r.bar_date,r.adjusted_ma5,r.adjusted_ma10,r.adjusted_ma20,r.volume_ratio_prior20,r.daily_volatility_pct].map((v,j)=><td key={j} className="p-2">{v}{j===1&&pilotStockName(r.symbol,zh)&&<span className="block text-xs opacity-80">{pilotStockName(r.symbol,zh)}</span>}</td>)}<td className="p-2 whitespace-nowrap">RSI {r.rsi14??'—'}<br/>MACD hist. {r.macd_histogram_adjusted??'—'}</td><td className="p-2 whitespace-nowrap">ATR {r.atr14_raw??'—'}<br/>Stop {r.illustrative_stop??'—'}<br/>Prior high {r.prior20_resistance??'—'}<br/>R/R {r.reward_risk_ratio??'—'}<br/><span className="text-xs">{r.risk_status?diagnosticName(r.risk_status):t('未計算','Not calculated')}</span></td><td className="p-2">{qualified?<button disabled={busy||!!task||!eligible} onClick={()=>void analyze(r)} className="underline">{t('AI 分析','AI analysis')}</button>:r.unmet_conditions?.map(diagnosticName).join(', ')}</td></tr>)}</tbody></table>{!rows.length&&<p className="p-2">{t('沒有符合條件的紀錄。','No qualifying rows.')}</p>}</div>;
+ const table=(rows:Row[],qualified:boolean)=><div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{['#','Code','Strategy','Score','Close','Date','MA5','MA10','MA20','Volume ratio','Volatility %','RSI / MACD histogram','ATR / scenario risk','Action / reason'].map(x=><th key={x} className="p-2 text-left">{x}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={r.symbol} className="border-t border-border">{[i+1,r.symbol,strategyName(r.strategy),r.score,r.raw_close,r.bar_date,r.adjusted_ma5,r.adjusted_ma10,r.adjusted_ma20,r.volume_ratio_prior20,r.daily_volatility_pct].map((v,j)=><td key={j} className="p-2">{v}{j===1&&pilotStockName(r.symbol,zh)&&<span className="block text-xs opacity-80">{pilotStockName(r.symbol,zh)}</span>}</td>)}<td className="p-2 whitespace-nowrap">RSI {r.rsi14??'—'}<br/>MACD hist. {r.macd_histogram_adjusted??'—'}</td><td className="p-2 whitespace-nowrap">ATR {r.atr14_raw??'—'}<br/>Stop {r.illustrative_stop??'—'}<br/>Prior high {r.prior20_resistance??'—'}<br/>R/R {r.reward_risk_ratio??'—'}<br/><span className="text-xs">{r.risk_status?diagnosticName(r.risk_status):t('未計算','Not calculated')}</span></td><td className="p-2">{qualified?<button disabled={busy||!!task||!!aiTask||!eligible} onClick={()=>void analyze(r)} className="underline">{t('AI 分析','AI analysis')}</button>:r.unmet_conditions?.map(diagnosticName).join(', ')}</td></tr>)}</tbody></table>{!rows.length&&<p className="p-2">{t('沒有符合條件的紀錄。','No qualifying rows.')}</p>}</div>;
  const cards=(rows:Row[],qualified:boolean)=>rows.length===0?<p className="p-2 text-sm">{t('沒有符合條件的紀錄。','No qualifying rows.')}</p>:<div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">{rows.map((r,i)=><article key={r.symbol} className="min-w-0 space-y-3 rounded-xl border border-border p-3">
  <div className="flex flex-wrap items-center justify-between gap-2"><div><h4 className="font-bold">#{i+1} · {r.symbol}</h4>{pilotStockName(r.symbol,zh)&&<p className="text-sm break-words">{pilotStockName(r.symbol,zh)}</p>}</div><span className="text-sm">{qualified?t('合資格','Qualified'):t('僅供觀察','Watch only')} · {strategyName(r.strategy)}</span></div>
  <div className="grid grid-cols-2 gap-2 text-sm"><div>Close ({report?.market==='hk'?'HKD':'USD'})<p className="text-lg font-bold">{r.raw_close}</p></div><div>Score (not probability)<p className="text-lg font-bold">{r.score}</p></div><div>RSI14 · {r.rsi14??'—'}</div><div>Volume ratio · {r.volume_ratio_prior20}</div><div>ATR14 · {r.atr14_raw??'—'}</div><div>R/R · {r.reward_risk_ratio??'—'}</div></div>
  <p className="text-xs">Completed bar: {r.bar_date}</p>
  <details className="rounded border border-border p-2 text-sm"><summary className="cursor-pointer">{t('技術指標及風險情境','Technical indicators / risk scenario')}</summary><dl className="mt-2 grid grid-cols-2 gap-2">{[['Adjusted MA5',r.adjusted_ma5],['Adjusted MA10',r.adjusted_ma10],['Adjusted MA20',r.adjusted_ma20],['MACD',r.macd_adjusted],['MACD signal',r.macd_signal_adjusted],['MACD histogram',r.macd_histogram_adjusted],['Volatility %',r.daily_volatility_pct],['ATR %',r.atr_pct],['Illustrative stop',r.illustrative_stop],['Prior high',r.prior20_resistance]].map(([label,value])=><div key={label}><dt className="text-xs opacity-80">{label}</dt><dd>{value??'—'}</dd></div>)}</dl><p className="mt-2 break-words text-xs">{r.risk_status?diagnosticName(r.risk_status):t('未計算','Not calculated')}</p></details>
- {qualified?<button disabled={busy||!!task||!eligible} onClick={()=>void analyze(r)} className="min-h-11 w-full rounded border border-border p-2 font-medium">{t('AI 分析','AI analysis')} · {r.symbol}</button>:<p className="break-words text-sm">{t('未符合條件：','Unmet: ')}{r.unmet_conditions?.map(diagnosticName).join(', ')||'—'}</p>}
+ {qualified?<button disabled={busy||!!task||!!aiTask||!eligible} onClick={()=>void analyze(r)} className="min-h-11 w-full rounded border border-border p-2 font-medium">{t('AI 分析','AI analysis')} · {r.symbol}</button>:<p className="break-words text-sm">{t('未符合條件：','Unmet: ')}{r.unmet_conditions?.map(diagnosticName).join(', ')||'—'}</p>}
  </article>)}</div>;
  return <section aria-label={zh?'港美股短線選股':'HK/US pilot'} className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-4">
  <h2 className="text-lg font-bold">{t('港美股短線選股 · V2.1','HK/US Short-term Screening · V2.1')}</h2>
@@ -83,6 +119,7 @@ export default function ShortlinePilot(){
  {error&&<p role="alert" className="text-red-500">{error}</p>}{notice&&<p role="status">{notice}</p>}
  {report&&<><PilotDataQuality report={report} historical={historical} zh={zh}/><p>{report.market.toUpperCase()} · {report.cutoff} · {statusName(report.status)} · {t('數據','Data')} {report.valid_data_count}/{report.universe_size} · Fallback {(report.selected_fallbacks ?? (report.selected_fallback ? [report.selected_fallback] : [])).map(k=>strategyName(k)).join(' → ')||'None'}</p>{report.pool_regime&&<p className="text-sm">{t('股票池市況：','Pool Regime: ')}{regimeName(report.pool_regime)} · {report.pool_coverage!=null?`${(report.pool_coverage*100).toFixed(0)}% data coverage`:''} · heuristic, not a market index</p>}{report.data_failures&&Object.keys(report.data_failures).length>0&&<details><summary>{t('數據不可用','Data unavailable')} ({Object.keys(report.data_failures).length})</summary>{Object.entries(report.data_failures).map(([ticker,reason])=><p key={ticker} className="text-sm">{ticker}: {failureName(report,ticker,reason)} <span className="text-xs opacity-70">({t("原始診斷","Raw diagnostic")}: {reason})</span></p>)}</details>}<p className="text-xs">{t('僅供風險情境參考：以前收市價為基準、2 ATR 止蝕及過去20根日線最高價為阻力，並非交易指令。指標不改變排名。','Risk scenario only: prior close reference, 2 ATR stop, prior 20-bar high as resistance; no trading instruction. Indicators do not change ranking.')}</p><button disabled={!eligible} onClick={csv} className="rounded border border-border p-2 disabled:opacity-40 disabled:cursor-not-allowed">{t('匯出 CSV','Export CSV')}</button><div className="flex flex-wrap gap-2" role="group" aria-label="Result layout"><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='cards'} onClick={()=>setLayout('cards')}>{t('卡片','Cards')}</button><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='table'} onClick={()=>setLayout('table')}>{t('表格','Table')}</button></div><h3 className="font-bold">{eligible?(zh?'合格候選股票':'Qualified candidates'):(zh?'唯讀候選紀錄':'Read-only candidate records')} ({report.candidates.length})</h3>{layout==='cards'?cards(report.candidates,eligible):table(report.candidates,eligible)}<h3 className="font-bold">{t('觀察名單（未合資格）','Watch only — not qualified')} ({report.watchlist.length})</h3>{layout==='cards'?cards(report.watchlist,false):table(report.watchlist,false)}</>}
  {market==='us'&&<PilotReferences zh={zh}/>}
+ {aiState&&<p role="status" className="break-words text-sm">{aiSymbol} · {aiMessage(aiState)}</p>}
  <PilotAiHistory zh={zh}/>
  <div><h3 className="font-bold">{t("歷史紀錄","History")}</h3><button onClick={()=>void refresh()} className="underline">{t("重新整理","Refresh")}</button><div className="space-y-2">{history.map(r=><button key={r.run_id} onClick={()=>{setHistorical(true);setReport(r)}} className="block w-full rounded border border-border p-2 text-left">{new Date(r.created_at*1000).toLocaleString()} · {r.market.toUpperCase()} · {modeName(r.mode)} · {r.candidates.length} {t('候選股票','candidates')} · {statusName(r.status)}</button>)}</div></div>
  <p className="text-xs">{t('AI 分析：此入口每滾動24小時最多預留3次提交，每次相隔60秒。提交失敗亦可能消耗額度。每個伺服器程序只允許一個進行中的任務，其他流程及供應商額度另計。','AI analysis: at most 3 reserved submissions per rolling 24 hours from this entry, 60 seconds apart. Failed dispatches may consume a slot. One active task per server process. Other workflows and provider limits are separate.')}</p>
