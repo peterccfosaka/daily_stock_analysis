@@ -92,3 +92,19 @@ def test_preflight_remains_blocked(monkeypatch):
     assert provider_preflight(cfg) == "pilot_runtime_guard_pending"
     cfg.openai_api_keys=["fixture"]
     assert provider_preflight(cfg) == "pilot_provider_config"
+
+
+@pytest.mark.parametrize("keys",["fixture",["fixture","other"],[" bad"],["x\nx"],["密鑰"],[""]])
+def test_preflight_rejects_ambiguous_or_unsafe_credentials(monkeypatch,keys):
+    monkeypatch.setenv("DSA_PILOT_AI_ENABLED","true")
+    assert provider_preflight(SimpleNamespace(gemini_api_keys=keys))=="pilot_credential_config"
+
+
+def test_credentials_repr_redacted():
+    from src.shortline_ai_credentials import read_pilot_credentials
+    credentials=read_pilot_credentials(SimpleNamespace(
+        gemini_api_keys=["fixture-g-secret"],tavily_api_keys=["fixture-t-secret"],
+        litellm_model="gemini/gemini-fixture"))
+    assert credentials.model=="gemini-fixture"
+    assert "fixture" not in repr(credentials)
+    assert "fixture" not in str(credentials)
