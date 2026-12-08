@@ -55,6 +55,7 @@ export default function ShortlinePilot(){
    pilot_gemini_missing:t('Gemini 尚未配置','Gemini is not configured'),
    pilot_tavily_missing:t('Tavily 尚未配置','Tavily is not configured'),
    pilot_provider_config:t('供應商設定未通過安全檢查','Provider configuration rejected'),
+   pilot_credential_config:t('Pilot 每個供應商須配置一個有效格式的密鑰','Pilot requires one correctly formatted key per provider'),
    pilot_busy:t('已有研究任務進行中','A research task is already active'),
    pilot_data_unverified:t('數據尚未核實或已過期，請重新篩選','Data stale or unverified; run a fresh scan'),
    pilot_not_qualified:t('此股票不符合研究資格','Candidate not eligible for research'),
