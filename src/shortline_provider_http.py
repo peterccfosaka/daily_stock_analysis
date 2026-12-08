@@ -77,7 +77,7 @@ def search_news(db_path: Path, key: str, query: str) -> dict:
     if not isinstance(query, str) or not query.strip() or len(query) > 400:
         raise ProviderError("invalid_query")
     return _post(db_path, "tavily", "https://api.tavily.com/search", key,
-                 {"query": query, "search_depth": "basic", "topic": "news",
+                 {"query": query, "search_depth": "basic", "auto_parameters": False, "topic": "news",
                   "days": 7, "max_results": 5, "include_answer": False,
                   "include_raw_content": False, "include_images": False})
 
