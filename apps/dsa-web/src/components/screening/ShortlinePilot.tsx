@@ -38,6 +38,12 @@ export default function ShortlinePilot(){
  const [layout,setLayout]=useState<'cards'|'table'>('cards');
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [readiness,setReadiness]=useState<{enabled:boolean;reason:string;budgets:{available:boolean;submission?:{reserved:number;limit:number};providers?:Record<string,{reserved:number;limit:number;available_now:boolean}>}}|null>(null);
+ const [readinessLoading,setReadinessLoading]=useState(false),[readinessError,setReadinessError]=useState(false);
+ const loadReadiness=async()=>{setReadinessLoading(true);setReadinessError(false);
+ try{const {data}=await apiClient.get(base+'/ai-readiness');
+ if(!data||typeof data.enabled!=='boolean'||typeof data.reason!=='string'||typeof data.budgets?.available!=='boolean')throw Error('invalid readiness');
+ setReadiness(data)}catch{setReadiness(null);setReadinessError(true)}finally{setReadinessLoading(false)}};
  const [aiTask,setAiTask]=useState(''),[aiState,setAiState]=useState(''),[aiSymbol,setAiSymbol]=useState('');
  const aiMessage=(code:string)=>({
    pending:t('研究任務排隊中','Research queued'),
@@ -50,6 +56,7 @@ export default function ShortlinePilot(){
    research_provider_budget_blocked:t('供應商額度或冷卻限制，未提交分析','Provider budget or cooldown blocked submission'),
    research_submission_budget_blocked:t('分析提交額度或間隔限制','Submission budget or cooldown reached'),
    unavailable:t('任務狀態未能確認，請手動查看研究歷史；不會自動重試','Task status unconfirmed; check saved history manually. No automatic retry.'),
+   pilot_emergency_stop:t('已啟動緊急停用','Emergency stop active'),
    pilot_ai_disabled:t('AI 研究尚未啟用','AI research is not enabled'),
    pilot_runtime_guard_pending:t('AI 安全驗收尚未完成','AI safety acceptance is pending'),
    pilot_gemini_missing:t('Gemini 尚未配置','Gemini is not configured'),
@@ -131,6 +138,17 @@ export default function ShortlinePilot(){
  {report&&<><PilotDataQuality report={report} historical={historical} zh={zh}/><p>{report.market.toUpperCase()} · {report.cutoff} · {statusName(report.status)} · {t('數據','Data')} {report.valid_data_count}/{report.universe_size} · Fallback {(report.selected_fallbacks ?? (report.selected_fallback ? [report.selected_fallback] : [])).map(k=>strategyName(k)).join(' → ')||'None'}</p>{report.pool_regime&&<p className="text-sm">{t('股票池市況：','Pool Regime: ')}{regimeName(report.pool_regime)} · {report.pool_coverage!=null?`${(report.pool_coverage*100).toFixed(0)}% data coverage`:''} · heuristic, not a market index</p>}{report.data_failures&&Object.keys(report.data_failures).length>0&&<details><summary>{t('數據不可用','Data unavailable')} ({Object.keys(report.data_failures).length})</summary>{Object.entries(report.data_failures).map(([ticker,reason])=><p key={ticker} className="text-sm">{ticker}: {failureName(report,ticker,reason)} <span className="text-xs opacity-70">({t("原始診斷","Raw diagnostic")}: {reason})</span></p>)}</details>}<p className="text-xs">{t('僅供風險情境參考：以前收市價為基準、2 ATR 止蝕及過去20根日線最高價為阻力，並非交易指令。指標不改變排名。','Risk scenario only: prior close reference, 2 ATR stop, prior 20-bar high as resistance; no trading instruction. Indicators do not change ranking.')}</p><button disabled={!eligible} onClick={csv} className="rounded border border-border p-2 disabled:opacity-40 disabled:cursor-not-allowed">{t('匯出 CSV','Export CSV')}</button><div className="flex flex-wrap gap-2" role="group" aria-label="Result layout"><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='cards'} onClick={()=>setLayout('cards')}>{t('卡片','Cards')}</button><button className="min-h-11 rounded border border-border px-3" aria-pressed={layout==='table'} onClick={()=>setLayout('table')}>{t('表格','Table')}</button></div><h3 className="font-bold">{eligible?(zh?'合格候選股票':'Qualified candidates'):(zh?'唯讀候選紀錄':'Read-only candidate records')} ({report.candidates.length})</h3>{layout==='cards'?cards(report.candidates,eligible):table(report.candidates,eligible)}<h3 className="font-bold">{t('觀察名單（未合資格）','Watch only — not qualified')} ({report.watchlist.length})</h3>{layout==='cards'?cards(report.watchlist,false):table(report.watchlist,false)}</>}
  {market==='us'&&<PilotReferences zh={zh}/>}
  {aiState&&<p role="status" className="break-words text-sm">{aiSymbol} · {aiMessage(aiState)}</p>}
+ <section aria-label={t('AI 安全狀態','AI safety status')} className="rounded-xl border border-border p-3 space-y-2">
+ <h3 className="font-bold">{t('AI 安全及額度狀態','AI safety and quota status')}</h3>
+ <button className="min-h-11 rounded border border-border px-3" disabled={readinessLoading} onClick={()=>void loadReadiness()}>{t('查詢安全狀態','Check safety status')}</button>
+ {readinessError&&<p role="alert">{t('安全狀態未能確認','Safety status unavailable')}</p>}
+ {readiness&&<div className="space-y-1 text-sm">
+ <p>{readiness.enabled?t('已啟用','Enabled'):aiMessage(readiness.reason)}</p>
+ {readiness.budgets.available?<><p>{t('分析提交','Submissions')}: {readiness.budgets.submission?.reserved??'—'} / {readiness.budgets.submission?.limit??'—'}</p>
+ {Object.entries(readiness.budgets.providers??{}).map(([name,b])=><p key={name}>{name}: {b.reserved} / {b.limit} · {b.available_now?t('本地額度可用','Local quota available'):t('本地額度受限','Local quota restricted')}</p>)}</>:<p>{t('額度資料未能確認','Quota status unavailable')}</p>}
+ <p>{t('只代表本地預留次數，未核實供應商收費或帳戶額度。','Local reservations only; provider billing and account quota unverified.')}</p>
+ </div>}
+ </section>
  <PilotAiHistory zh={zh}/>
  <div><h3 className="font-bold">{t("歷史紀錄","History")}</h3><button onClick={()=>void refresh()} className="underline">{t("重新整理","Refresh")}</button><div className="space-y-2">{history.map(r=><button key={r.run_id} onClick={()=>{setHistorical(true);setReport(r)}} className="block w-full rounded border border-border p-2 text-left">{new Date(r.created_at*1000).toLocaleString()} · {r.market.toUpperCase()} · {modeName(r.mode)} · {r.candidates.length} {t('候選股票','candidates')} · {statusName(r.status)}</button>)}</div></div>
  <p className="text-xs">{t('AI 分析：此入口每滾動24小時最多預留3次提交，每次相隔60秒。提交失敗亦可能消耗額度。每個伺服器程序只允許一個進行中的任務，其他流程及供應商額度另計。','AI analysis: at most 3 reserved submissions per rolling 24 hours from this entry, 60 seconds apart. Failed dispatches may consume a slot. One active task per server process. Other workflows and provider limits are separate.')}</p>
