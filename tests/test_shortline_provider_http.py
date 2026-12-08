@@ -70,3 +70,32 @@ def test_transport_failure_consumes_attempt(transport):
     assert "fixture" not in str(err.value)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM pilot_provider_calls").fetchone()[0]==1
+
+
+@pytest.mark.parametrize("key",["", "a b", "a\nb", "a\rb", "a\tb", "密鑰", "a\x00b", "a"*513])
+def test_invalid_key_before_reservation(transport,key):
+    path,session,response=transport
+    with pytest.raises(h.ProviderError,match="^invalid_credential$"):
+        h.search_news(path,key,"news")
+    session.post.assert_not_called()
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("provider,url",[
+    ("gemini","https://api.tavily.com/search"),
+    ("tavily","https://api.tavily.com.evil.example/search"),
+    ("tavily","https://api.tavily.com/search?redirect=1"),
+    ("gemini","https://generativelanguage.googleapis.com/v1beta/models/gemini-fixture/../secret:generateContent"),
+])
+def test_mismatched_endpoint_before_reservation(transport,provider,url):
+    path,session,response=transport
+    with pytest.raises(h.ProviderError,match="^invalid_provider_endpoint$"):
+        h._post(path,provider,url,"fixture",{})
+    session.post.assert_not_called()
+    assert not path.exists()
+
+
+def test_tls_verification_explicit(transport):
+    path,session,response=transport
+    h.search_news(path,"fixture","news")
+    assert session.post.call_args.kwargs["verify"] is True
