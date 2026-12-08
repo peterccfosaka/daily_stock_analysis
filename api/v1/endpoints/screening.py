@@ -522,6 +522,22 @@ def pilot_history(config: Config = Depends(get_config_dep)):
         return [json.loads(row[0]) for row in db.execute("SELECT payload FROM runs ORDER BY created DESC LIMIT 30")]
 
 
+@router.get("/pilot/ai-readiness")
+def pilot_ai_readiness(config: Config = Depends(get_config_dep)):
+    """Readiness and local reservation counts only, never authenticate providers."""
+    _ensure_screening_enabled(config)
+    from src.shortline_ai_preflight import provider_preflight
+    from src.shortline_ai_readiness import budget_snapshot
+    path = Path(config.database_path).resolve().parent / "shortline_history.sqlite3"
+    reason = provider_preflight(config)
+    try:
+        budgets = budget_snapshot(path)
+    except (sqlite3.Error, OSError, ValueError):
+        budgets = {"available": False}
+    return {"enabled": False, "reason": reason or "pilot_runtime_guard_pending",
+            "budgets": budgets, "billing_verified": False, "read_only": True}
+
+
 @router.get("/pilot/ai-history")
 def pilot_ai_history(config: Config = Depends(get_config_dep)):
     """Read saved research only; no migrations, model calls or signal changes."""
