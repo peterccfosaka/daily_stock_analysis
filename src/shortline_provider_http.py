@@ -1,10 +1,9 @@
-"""Isolated pilot HTTP transport; not yet connected to the analysis worker.
+"""Isolated pilot HTTP transport for the research worker.
 
 One reservation per HTTPS POST; no redirects, retries, proxy environment,
 or cross-provider fallback. Do not expose this as a generic HTTP endpoint.
 """
 import json
-import re
 import sqlite3
 import time
 from contextlib import closing
@@ -13,6 +12,7 @@ from pathlib import Path
 import requests
 from requests.adapters import HTTPAdapter
 
+from src.shortline_ai_credentials import valid_key, valid_model
 from src.shortline_provider_budget import reserve_provider_call, record_provider_status
 
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -24,8 +24,15 @@ class ProviderError(RuntimeError):
 
 
 def _post(db_path: Path, provider: str, url: str, key: str, payload: dict) -> dict:
-    if not isinstance(key, str) or not key.strip() or any(c.isspace() for c in key):
+    if not valid_key(key):
         raise ProviderError("invalid_credential")
+    prefix = "https://generativelanguage.googleapis.com/v1beta/models/"
+    suffix = ":generateContent"
+    approved = (provider == "tavily" and url == "https://api.tavily.com/search") or (
+        provider == "gemini" and url.startswith(prefix) and url.endswith(suffix)
+        and valid_model(url[len(prefix):-len(suffix)]))
+    if not approved:
+        raise ProviderError("invalid_provider_endpoint")
     raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(raw) > MAX_INPUT:
         raise ProviderError("request_too_large")
@@ -42,7 +49,7 @@ def _post(db_path: Path, provider: str, url: str, key: str, payload: dict) -> di
             session.trust_env = False
             session.mount("https://", HTTPAdapter(max_retries=0))
             with session.post(url, data=raw, headers=headers, timeout=(5, 30),
-                              allow_redirects=False, stream=True) as response:
+                              allow_redirects=False, stream=True, verify=True) as response:
                 status = response.status_code
                 with closing(sqlite3.connect(db_path, timeout=10)) as db:
                     record_provider_status(db, provider, time.time(), status)
@@ -71,7 +78,7 @@ def search_news(db_path: Path, key: str, query: str) -> dict:
 
 
 def generate_report(db_path: Path, key: str, model: str, prompt: str) -> dict:
-    if not isinstance(model, str) or not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", model):
+    if not valid_model(model):
         raise ProviderError("invalid_model")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ProviderError("invalid_prompt")
