@@ -121,3 +121,44 @@ def test_snapshot_refuses_symlink_database(preview,tmp_path):
     with pytest.raises(ValueError,match="Missing or unsafe database"):
         m.snapshot(root,destination)
     assert not destination.exists()
+
+
+@pytest.fixture
+def candidate(preview,tmp_path):
+    m,root,destination,hashes=preview
+    m.snapshot(root,destination)
+    target=tmp_path/"8014"
+    target.mkdir()
+    load("prepare-preview-8014").stage_data(target,destination,"a"*40)
+    return load("launch-preview-8014"),target
+
+
+def test_launch_preflight_valid(candidate):
+    launch,root=candidate
+    assert launch.validate(root,"a"*40)==root/".preview-runtime"
+
+
+@pytest.mark.parametrize("fault",["revision","env","stop","report","database","approved"])
+def test_launch_preflight_refuses_unsafe_candidate(candidate,fault):
+    launch,root=candidate
+    runtime=root/".preview-runtime"
+    revision="a"*40
+    if fault=="revision":
+        revision="b"*40
+    elif fault=="env":
+        p=runtime/"preview.env"
+        p.write_text(p.read_text()+"GEMINI_API_KEY=fixture\n")
+    elif fault=="stop":
+        (runtime/"data"/"pilot-ai.stop").unlink()
+    elif fault=="report":
+        p=next((root/"reports").glob("*.json"))
+        p.write_bytes(p.read_bytes()+b" ")
+    elif fault=="database":
+        (runtime/"data"/"stock_analysis.db").unlink()
+    elif fault=="approved":
+        p=runtime/"candidate-manifest.json"
+        manifest=json.loads(p.read_text())
+        manifest["release_approved"]=True
+        p.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError):
+        launch.validate(root,revision)
