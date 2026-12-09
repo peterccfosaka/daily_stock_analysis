@@ -210,3 +210,51 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   expect(writes).toEqual([]);
  });
 }
+
+
+for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
+ test(`AI readiness stays fail closed without blocking CSV at ${viewport.width}x${viewport.height}`,async({page})=>{
+  const writes:string[]=[];
+  let reads=0;
+  const report={run_id:'a'.repeat(32),market:'us',mode:'auto',status:'complete',cutoff:'2026-12-08',created_at:1796770000,valid_data_count:60,universe_size:60,selected_fallback:null,candidates:[{symbol:'COST',strategy:'shrink_pullback_pilot',score:63,raw_close:1085,bar_date:'2026-12-08',signal:'qualified'}],watchlist:[],data_quality_status:'Verified',strategy_eligible:true,data_session_date:'2026-12-08'};
+  await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+  await page.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(!path.startsWith('/api/'))return route.continue();
+   if(route.request().method()!=='GET')writes.push(path);
+   let json:unknown={items:[],total:0};
+   if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+   else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+   else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+   else if(path.endsWith('/pilot/history'))json=[];
+   else if(path.endsWith('/pilot/run'))json={result:report,cached:true};
+   else if(path.endsWith('/pilot/ai-readiness')){
+    reads++;
+    if(reads===2)return route.fulfill({status:503,json:{error:'unavailable'}});
+    json={enabled:false,reason:'pilot_emergency_stop',budgets:{available:true,submission:{reserved:0,limit:3},providers:{gemini:{reserved:0,limit:3,available_now:true},tavily:{reserved:0,limit:6,available_now:true}}}};
+   }
+   return route.fulfill({json});
+  });
+  await page.setViewportSize(viewport);
+  test.setTimeout(60000);
+  await page.goto('/screening');
+  const pilot=page.getByRole('region',{name:'HK/US pilot',exact:true});
+  await pilot.getByRole('combobox',{name:'Pilot market',exact:true}).selectOption('us');
+  await pilot.getByRole('button',{name:'Run HK/US screening'}).click();
+  const ai=pilot.getByRole('button',{name:/AI analysis/});
+  await expect(ai).toHaveCount(1);
+  await expect(ai).toBeDisabled();
+  await expect(pilot.getByRole('button',{name:'Export CSV',exact:true})).toBeEnabled();
+  expect(reads).toBe(0);
+  await pilot.getByRole('button',{name:'Check safety status',exact:true}).click();
+  await expect(pilot.getByText('Emergency stop active',{exact:true}).first()).toBeVisible();
+  await expect(ai).toBeDisabled();
+  await pilot.getByRole('button',{name:'Table',exact:true}).click();
+  await expect(ai).toBeDisabled();
+  await pilot.getByRole('button',{name:'Check safety status',exact:true}).click();
+  await expect(pilot.getByText('Safety status unavailable',{exact:true})).toBeVisible();
+  await expect(ai).toBeDisabled();
+  await expect(pilot.getByRole('button',{name:'Export CSV',exact:true})).toBeEnabled();
+  expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
+ });
+}
