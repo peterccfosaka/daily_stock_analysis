@@ -28,7 +28,7 @@ PY
 PY="$ROOT/.venv-preview/bin/python"
 "${clean[@]}" "$PY" -m pip install -r requirements.txt pytest pytest-asyncio anyio scipy scikit-learn
 "${clean[@]}" "$PY" -m pip check
-"${clean[@]}" "$PY" -m pytest tests/test_shortline_provider_budget.py tests/test_shortline_provider_http.py tests/test_shortline_news_quality.py tests/test_shortline_ai_report.py tests/test_shortline_ai_worker.py tests/test_shortline_ai_store.py tests/test_shortline_ai_history.py tests/test_shortline_issuer_aliases.py tests/test_shortline_ai_readiness.py tests/test_shortline_provider_probe.py tests/test_research_report_backup.py tests/test_preview_release_snapshot.py -q --tb=short
+"${clean[@]}" env DSA_PILOT_AI_STOP=false "$PY" -m pytest tests/test_shortline_provider_budget.py tests/test_shortline_provider_http.py tests/test_shortline_news_quality.py tests/test_shortline_ai_report.py tests/test_shortline_ai_worker.py tests/test_shortline_ai_store.py tests/test_shortline_ai_history.py tests/test_shortline_issuer_aliases.py tests/test_shortline_ai_readiness.py tests/test_shortline_provider_probe.py tests/test_research_report_backup.py tests/test_preview_release_snapshot.py -q --tb=short
 (
  cd apps/dsa-web
  "${clean[@]}" npm ci
