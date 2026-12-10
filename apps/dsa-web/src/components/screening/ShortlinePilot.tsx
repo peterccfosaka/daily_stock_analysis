@@ -152,7 +152,7 @@ export default function ShortlinePilot(){
  <button className="min-h-11 rounded border border-border px-3" disabled={readinessLoading} onClick={()=>void loadReadiness()}>{t('查詢安全狀態','Check safety status')}</button>
  {readinessError&&<p role="alert">{t('安全狀態未能確認','Safety status unavailable')}</p>}
  {readiness&&<div className="space-y-1 text-sm">
- <p>{readiness.enabled?t('已啟用','Enabled'):aiMessage(readiness.reason)}</p>
+ {readiness.enabled&&<p>{t('已啟用','Enabled')}</p>}
  {readiness.budgets.available?<><p>{t('分析提交','Submissions')}: {readiness.budgets.submission?.reserved??'—'} / {readiness.budgets.submission?.limit??'—'}</p>
  {Object.entries(readiness.budgets.providers??{}).map(([name,b])=><p key={name}>{name}: {b.reserved} / {b.limit} · {b.available_now?t('本地額度可用','Local quota available'):t('本地額度受限','Local quota restricted')}</p>)}</>:<p>{t('額度資料未能確認','Quota status unavailable')}</p>}
  <p>{t('只代表本地預留次數，未核實供應商收費或帳戶額度。','Local reservations only; provider billing and account quota unverified.')}</p>
