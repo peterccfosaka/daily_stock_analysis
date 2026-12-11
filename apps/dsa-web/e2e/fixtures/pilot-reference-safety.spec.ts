@@ -293,3 +293,57 @@ test('pilot error diagnostics remain bilingual without resubmission',async({page
  await expect(tc.getByText('未能確認任務狀態，請稍後查看歷史紀錄。',{exact:true})).toBeVisible();
  expect(submissions).toBe(1);
 });
+
+
+test('AI remains blocked for malformed, exhausted or unverified readiness',async({page})=>{
+ const writes:string[]=[];
+ const report={run_id:'a'.repeat(32),market:'us',mode:'auto',status:'complete',cutoff:'2026-12-08',created_at:1796770000,valid_data_count:60,universe_size:60,selected_fallback:null,candidates:[{symbol:'COST',strategy:'shrink_pullback_pilot',score:63,raw_close:1085,bar_date:'2026-12-08',signal:'qualified'}],watchlist:[],data_quality_status:'Verified',strategy_eligible:true,data_session_date:'2026-12-08'};
+ const ready=()=>({enabled:true,reason:'fixture',billing_verified:true,budgets:{available:true,submission:{reserved:0,limit:3,available_now:true},providers:{gemini:{reserved:0,limit:3,available_now:true},tavily:{reserved:0,limit:6,available_now:true}}}});
+ let response:unknown=null;
+ await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(!path.startsWith('/api/'))return route.continue();
+  if(route.request().method()!=='GET')writes.push(path);
+  let json:unknown={items:[],total:0};
+  if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+  else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+  else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+  else if(path.endsWith('/pilot/history'))json=[];
+  else if(path.endsWith('/pilot/run'))json={result:report,cached:true};
+  else if(path.endsWith('/pilot/ai-readiness'))json=response;
+  return route.fulfill({json});
+ });
+ test.setTimeout(90000);
+ await page.setViewportSize({width:820,height:1180});
+ await page.goto('/screening');
+ const pilot=page.getByRole('region',{name:'HK/US pilot',exact:true});
+ await pilot.getByRole('combobox',{name:'Pilot market',exact:true}).selectOption('us');
+ await pilot.getByRole('button',{name:'Run HK/US screening'}).click();
+ const ai=pilot.getByRole('button',{name:/AI analysis/});
+ const check=pilot.getByRole('button',{name:'Check safety status',exact:true});
+ await expect(ai).toBeDisabled();
+ for(const [name,mutate] of [
+  ['billing unverified',(r:ReturnType<typeof ready>)=>{r.billing_verified=false;}],
+  ['cooldown',(r:ReturnType<typeof ready>)=>{r.budgets.submission.available_now=false;}],
+  ['exhausted',(r:ReturnType<typeof ready>)=>{r.budgets.submission.reserved=3;}],
+  ['negative count',(r:ReturnType<typeof ready>)=>{r.budgets.submission.reserved=-1;}],
+  ['fractional count',(r:ReturnType<typeof ready>)=>{r.budgets.submission.reserved=0.5;}],
+  ['invalid limit',(r:ReturnType<typeof ready>)=>{r.budgets.submission.limit=0;}],
+  ['Gemini blocked',(r:ReturnType<typeof ready>)=>{r.budgets.providers.gemini.available_now=false;}],
+  ['Tavily blocked',(r:ReturnType<typeof ready>)=>{r.budgets.providers.tavily.available_now=false;}],
+ ] as const){
+  await test.step(name,async()=>{
+   const fixture=ready();mutate(fixture);response=fixture;
+   const loaded=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/pilot/ai-readiness'));
+   await check.click();await loaded;await expect(check).toBeEnabled();
+   await expect(ai).toBeDisabled();
+   await expect(pilot.getByRole('button',{name:'Export CSV',exact:true})).toBeEnabled();
+   await expect(ai).toHaveAttribute('aria-describedby','pilot-ai-blocked-reason');
+  });
+ }
+ await expect(pilot.locator('#pilot-ai-blocked-reason')).toHaveCount(1);
+ await page.setViewportSize({width:1180,height:820});
+ await expect(ai).toBeDisabled();
+ expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
+});
