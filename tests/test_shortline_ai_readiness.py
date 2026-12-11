@@ -91,3 +91,29 @@ def test_running_claim_blocks_readiness_even_after_long_interruption(tmp_path):
     assert snapshot["active_research_claims"]==0
     assert snapshot["recovery_requires_review"] is False
     assert snapshot["submission"]["available_now"] is True
+
+
+def test_recovery_projection_validates_identity_and_keeps_db_read_only(tmp_path):
+    path=tmp_path/"history.sqlite3"
+    good="a"*32
+    other="b"*32
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE pilot_ai_research (run_id TEXT,symbol TEXT,created REAL,status TEXT,payload TEXT)")
+        db.executemany("INSERT INTO pilot_ai_research VALUES (?,?,?,?,?)",[
+            (good,"0700.HK",100000,"failed",None),
+            (other,"AAPL",100010,"running",None),
+            ("malformed","NVDA",100020,"running",None)])
+        db.execute("CREATE TABLE pilot_ai_recovery_audit (run_id TEXT,symbol TEXT,claim_created REAL,recovered_at REAL,reason TEXT)")
+        db.executemany("INSERT INTO pilot_ai_recovery_audit VALUES (?,?,?,?,?)",[
+            (good,"0700.HK",100000,100100,"operator_confirmed_interruption"),
+            (good,"0700.HK",99999,100101,"operator_confirmed_interruption"),
+            (other,"AAPL",100010,100102,"operator_confirmed_interruption"),
+            (good,"0700.HK",100000,100103,"unapproved_reason")])
+    before=path.read_bytes()
+    status=budget_snapshot(path,100200)
+    assert status["active_research_claims"]==2
+    assert status["submission"]["available_now"] is False
+    assert status["running_claims"]==[{"run_id":other,"symbol":"AAPL","created_at":100010}]
+    assert status["recent_recoveries"]==[{"run_id":good,"symbol":"0700.HK","created_at":100000,
+        "recovered_at":100100,"reason":"operator_confirmed_interruption"}]
+    assert path.read_bytes()==before
