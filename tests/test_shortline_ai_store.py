@@ -364,3 +364,45 @@ def test_ai_task_status_refuses_other_tasks(monkeypatch,task):
     with pytest.raises(HTTPException) as exc:
         endpoint.pilot_ai_task_status("fixture-task",SimpleNamespace(screening_enabled=True))
     assert exc.value.status_code==404
+
+
+def test_distinct_active_claim_blocks_other_run_without_reservation(store,monkeypatch):
+    from datetime import timedelta
+    from threading import Event
+    path,run,saved,search,generate=store
+    other="b"*32
+    entered=Event()
+    release=Event()
+    with closing(sqlite3.connect(path)) as db, db:
+        original=json.loads(db.execute("SELECT payload FROM runs WHERE id=?",(RUN,)).fetchone()[0])
+        db.execute("INSERT INTO runs VALUES (?,?)",(other,json.dumps(dict(original,run_id=other))))
+    real=s.run_research
+    def delayed(*args,**kwargs):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("fixture_timeout")
+        return real(*args,**kwargs)
+    monkeypatch.setattr(s,"run_research",delayed)
+    def submit_other():
+        return s.run_saved_research(path,other,"0700.HK",
+            gemini_key="fixture-g-secret",tavily_key="fixture-t-secret",
+            model="gemini-fixture",clock=lambda:NOW+timedelta(seconds=120))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first=pool.submit(run)
+        try:
+            assert entered.wait(10)
+            second=pool.submit(submit_other)
+            with pytest.raises(ValueError,match="pilot_busy"):
+                second.result(timeout=10)
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT COUNT(*) FROM usage").fetchone()[0]==1
+                assert db.execute("SELECT run_id,status FROM pilot_ai_research").fetchall()==[(RUN,"running")]
+            search.assert_not_called()
+            generate.assert_not_called()
+        finally:
+            release.set()
+        assert first.result(timeout=10)["status"]=="model_validated"
+    assert submit_other()["status"]=="model_validated"
+    search.assert_called()
+    assert search.call_count==2
+    assert generate.call_count==2
