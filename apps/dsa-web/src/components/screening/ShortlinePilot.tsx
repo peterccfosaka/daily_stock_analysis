@@ -49,7 +49,7 @@ export default function ShortlinePilot(){
  const [layout,setLayout]=useState<'cards'|'table'>('cards');
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [readiness,setReadiness]=useState<{enabled:boolean;reason:string;billing_verified?:boolean;budgets:{available:boolean;submission?:{reserved:number;limit:number;available_now?:boolean};providers?:Record<string,{reserved:number;limit:number;available_now:boolean}>}}|null>(null);
+ const [readiness,setReadiness]=useState<{enabled:boolean;reason:string;billing_verified?:boolean;budgets:{available:boolean;active_research_claims?:number;running_claims?:{run_id:string;symbol:string;created_at:number}[];recent_recoveries?:{run_id:string;symbol:string;created_at:number;recovered_at:number;reason:string}[];submission?:{reserved:number;limit:number;available_now?:boolean};providers?:Record<string,{reserved:number;limit:number;available_now:boolean}>}}|null>(null);
  const [readinessLoading,setReadinessLoading]=useState(false),[readinessError,setReadinessError]=useState(false);
  const loadReadiness=async()=>{setReadinessLoading(true);setReadinessError(false);
  try{const {data}=await apiClient.get(base+'/ai-readiness');
@@ -120,6 +120,7 @@ export default function ShortlinePilot(){
  // AI eligibility is separate from screening and CSV eligibility.
  const aiReady=readiness?.enabled===true&&readiness.billing_verified===true&&!readinessLoading&&!readinessError
    &&readiness.budgets.available===true
+   &&(readiness.budgets.active_research_claims===undefined||readiness.budgets.active_research_claims===0)
    &&readiness.budgets.providers?.gemini?.available_now===true
    &&readiness.budgets.providers?.tavily?.available_now===true
    &&readiness.budgets.submission?.available_now===true
@@ -172,6 +173,14 @@ export default function ShortlinePilot(){
  {readinessError&&<p role="alert">{t('安全狀態未能確認','Safety status unavailable')}</p>}
  {readiness&&<div className="space-y-1 text-sm">
  {aiReady&&<p>{t('已啟用','Enabled')}</p>}
+ {readiness.budgets.available&&Number.isSafeInteger(readiness.budgets.active_research_claims)&&<div className="space-y-1 rounded border border-border p-2">
+ <h4 className="font-semibold">{t('任務狀態及恢復紀錄（唯讀）','Task and recovery records (read only)')}</h4>
+ <p>{t('執行中登記','Running claims')}: {readiness.budgets.active_research_claims}</p>
+ {(readiness.budgets.active_research_claims??0)>0&&<p>{t('可能仍在執行或已中斷，須人工核查，不會自動解鎖。','May be running or interrupted; operator review required. No automatic unlock.')}</p>}
+ {Array.isArray(readiness.budgets.running_claims)&&readiness.budgets.running_claims.map(r=><p className="break-words" key={r.run_id+r.symbol}>{r.symbol} · {new Date(r.created_at*1000).toLocaleString(zh?'zh-HK':'en-GB')} · {t('執行中登記','Running claim')}</p>)}
+ <h5 className="font-medium">{t('最近人工恢復紀錄（最多10項）','Recent operator recoveries (up to 10)')}</h5>
+ {Array.isArray(readiness.budgets.recent_recoveries)&&readiness.budgets.recent_recoveries.length>0?readiness.budgets.recent_recoveries.map(r=><p key={r.run_id+r.symbol} className="break-words">{r.symbol} · {new Date(r.recovered_at*1000).toLocaleString(zh?'zh-HK':'en-GB')} · {t('已標記中斷，不重試','Marked interrupted; no retry')}</p>):<p>{t('沒有可顯示的恢復紀錄','No recovery records to display')}</p>}
+ </div>}
  {readiness.budgets.available?<><p>{t('分析提交','Submissions')}: {readiness.budgets.submission?.reserved??'—'} / {readiness.budgets.submission?.limit??'—'}</p>
  {Object.entries(readiness.budgets.providers??{}).map(([name,b])=><p key={name}>{name}: {b.reserved} / {b.limit} · {b.available_now?t('本地額度可用','Local quota available'):t('本地額度受限','Local quota restricted')}</p>)}</>:<p>{t('額度資料未能確認','Quota status unavailable')}</p>}
  <p>{t('只代表本地預留次數，未核實供應商收費或帳戶額度。','Local reservations only; provider billing and account quota unverified.')}</p>
