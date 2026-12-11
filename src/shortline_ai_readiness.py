@@ -1,6 +1,7 @@
 """Read-only pilot status and emergency stop. No network or activation."""
 import math
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -23,6 +24,16 @@ def emergency_stop(path):
         return False
     except OSError:
         return True
+
+
+def _valid_stamp(value):
+    return type(value) in (int,float) and math.isfinite(value) and 0<=value<=253402300799
+
+
+def _valid_identity(run_id,symbol,created):
+    return (isinstance(run_id,str) and re.fullmatch(r"[0-9a-f]{32}",run_id)
+            and isinstance(symbol,str) and re.fullmatch(r"(?:[0-9]{4}\.HK|[A-Z]{1,5}(?:-[A-Z])?)",symbol)
+            and _valid_stamp(created))
 
 
 def budget_snapshot(path, now=None):
@@ -59,5 +70,25 @@ def budget_snapshot(path, now=None):
                                     (name,now-WINDOW)).fetchone() if "pilot_provider_calls" in tables else (0,None)
             block = db.execute("SELECT until FROM pilot_provider_blocks WHERE provider=?",(name,)).fetchone() if "pilot_provider_blocks" in tables else None
             providers[name] = entry(maximum,cooldown,count,last,block[0] if block else None)
+        # Bound the projection and expose only validated, non-secret fields.
+        claims = []
+        if "pilot_ai_research" in tables:
+            for rid,symbol,created in db.execute(
+                    "SELECT run_id,symbol,created FROM pilot_ai_research WHERE status='running' ORDER BY created DESC LIMIT 10"):
+                if _valid_identity(rid,symbol,created):
+                    claims.append({"run_id":rid,"symbol":symbol,"created_at":created})
+        recovered = []
+        if "pilot_ai_recovery_audit" in tables and "pilot_ai_research" in tables:
+            for rid,symbol,created,stamp,reason in db.execute(
+                    "SELECT a.run_id,a.symbol,a.claim_created,a.recovered_at,a.reason "
+                    "FROM pilot_ai_recovery_audit a JOIN pilot_ai_research r "
+                    "ON a.run_id=r.run_id AND a.symbol=r.symbol AND a.claim_created=r.created "
+                    "WHERE r.status='failed' AND r.payload IS NULL "
+                    "ORDER BY a.recovered_at DESC LIMIT 10"):
+                if (_valid_identity(rid,symbol,created) and _valid_stamp(stamp)
+                        and stamp>=created and reason=="operator_confirmed_interruption"):
+                    recovered.append({"run_id":rid,"symbol":symbol,"created_at":created,
+                                      "recovered_at":stamp,"reason":reason})
         return {"available":True,"submission":submission,"providers":providers,
-                "active_research_claims":active,"recovery_requires_review":bool(active)}
+                "active_research_claims":active,"recovery_requires_review":bool(active),
+                "running_claims":claims,"recent_recoveries":recovered}
