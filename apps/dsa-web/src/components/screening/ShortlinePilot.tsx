@@ -49,7 +49,7 @@ export default function ShortlinePilot(){
  const [layout,setLayout]=useState<'cards'|'table'>('cards');
  const [report,setReport]=useState<Report|null>(null),[history,setHistory]=useState<Report[]>([]);
  const [task,setTask]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [readiness,setReadiness]=useState<{enabled:boolean;reason:string;budgets:{available:boolean;submission?:{reserved:number;limit:number};providers?:Record<string,{reserved:number;limit:number;available_now:boolean}>}}|null>(null);
+ const [readiness,setReadiness]=useState<{enabled:boolean;reason:string;billing_verified?:boolean;budgets:{available:boolean;submission?:{reserved:number;limit:number;available_now?:boolean};providers?:Record<string,{reserved:number;limit:number;available_now:boolean}>}}|null>(null);
  const [readinessLoading,setReadinessLoading]=useState(false),[readinessError,setReadinessError]=useState(false);
  const loadReadiness=async()=>{setReadinessLoading(true);setReadinessError(false);
  try{const {data}=await apiClient.get(base+'/ai-readiness');
@@ -118,14 +118,18 @@ export default function ShortlinePilot(){
  }catch(e){setError(toApiErrorMessage(e, 'Scan request failed'))}finally{setBusy(false)}};
  const eligible=!!report&&!historical&&!busy&&!task&&report.market===market&&report.mode===mode&&report.data_quality_status==='Verified'&&report.strategy_eligible===true&&report.status==='complete';
  // AI eligibility is separate from screening and CSV eligibility.
- const aiReady=readiness?.enabled===true&&!readinessLoading&&!readinessError
+ const aiReady=readiness?.enabled===true&&readiness.billing_verified===true&&!readinessLoading&&!readinessError
    &&readiness.budgets.available===true
    &&readiness.budgets.providers?.gemini?.available_now===true
    &&readiness.budgets.providers?.tavily?.available_now===true
-   &&readiness.budgets.submission!=null
+   &&readiness.budgets.submission?.available_now===true
+   &&Number.isSafeInteger(readiness.budgets.submission.reserved)
+   &&Number.isSafeInteger(readiness.budgets.submission.limit)
+   &&readiness.budgets.submission.reserved>=0
+   &&readiness.budgets.submission.limit>0
    &&readiness.budgets.submission.reserved<readiness.budgets.submission.limit;
  const aiBlockedLabel=readiness&&!readiness.enabled?aiMessage(readiness.reason):t('請先確認 AI 安全及額度狀態','Check AI safety and quota status first');
- const analyze=async(row:Row)=>{if(!report||!eligible||!aiReady||aiTask||!window.confirm(t('提交一次獨立研究？可能消耗 AI 及搜尋額度，不會發送 Telegram 通知。','Submit one independent research task? AI and search quota may be consumed. No Telegram notification.')))return;
+ const analyze=async(row:Row)=>{if(!report||!eligible||!aiReady||busy||aiTask||!window.confirm(t('提交一次獨立研究？可能消耗 AI 及搜尋額度，不會發送 Telegram 通知。','Submit one independent research task? AI and search quota may be consumed. No Telegram notification.')))return;
  setBusy(true);setError('');setNotice('');setAiState('');setAiSymbol(row.symbol);
  try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});
  if(typeof data.task_id!=='string'||!data.task_id){setAiState('unavailable');return}
@@ -163,7 +167,7 @@ export default function ShortlinePilot(){
  <button className="min-h-11 rounded border border-border px-3" disabled={readinessLoading} onClick={()=>void loadReadiness()}>{t('查詢安全狀態','Check safety status')}</button>
  {readinessError&&<p role="alert">{t('安全狀態未能確認','Safety status unavailable')}</p>}
  {readiness&&<div className="space-y-1 text-sm">
- {readiness.enabled&&<p>{t('已啟用','Enabled')}</p>}
+ {aiReady&&<p>{t('已啟用','Enabled')}</p>}
  {readiness.budgets.available?<><p>{t('分析提交','Submissions')}: {readiness.budgets.submission?.reserved??'—'} / {readiness.budgets.submission?.limit??'—'}</p>
  {Object.entries(readiness.budgets.providers??{}).map(([name,b])=><p key={name}>{name}: {b.reserved} / {b.limit} · {b.available_now?t('本地額度可用','Local quota available'):t('本地額度受限','Local quota restricted')}</p>)}</>:<p>{t('額度資料未能確認','Quota status unavailable')}</p>}
  <p>{t('只代表本地預留次數，未核實供應商收費或帳戶額度。','Local reservations only; provider billing and account quota unverified.')}</p>
