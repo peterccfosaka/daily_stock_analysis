@@ -64,7 +64,7 @@ def zero_volume_record(ticker, frame, evidence_lookup=None):
 
 
 def guarded_download(market, expected, downloader, *, individual=None, repair=None, audit=None, crosscheck=None, evidence_lookup=None):
-    """Recover missing HK histories without admitting repaired prices."""
+    """Recover missing HK/US histories with bounded raw retries; quarantine HK repairs."""
     records = audit if audit is not None else []
     budget = 6
     reference_budget = 2
@@ -98,7 +98,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
         try:
             data = downloader(batch, **kwargs)
         except Exception:
-            if market != "hk" or individual is None:
+            if market not in ("hk", "us") or individual is None:
                 raise
             data = pd.DataFrame()
         frames = {}
@@ -113,7 +113,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
                 continue
             except (ValueError, TypeError, KeyError, OverflowError, IndexError):
                 pass
-            if market != "hk" or individual is None or budget <= 0:
+            if market not in ("hk", "us") or individual is None or budget <= 0:
                 continue
             budget -= 1
             entry = {"symbol": ticker, "status": "Invalid",
@@ -122,6 +122,11 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
             try:
                 raw = individual(ticker)
                 frame = validate(raw, ticker, True)
+                if market == "us" and "Repaired?" in frame.columns:
+                    # US retry accepts raw histories only, not repaired bars.
+                    flags = frame["Repaired?"]
+                    if not flags.eq(False).all() or flags.isna().any():
+                        raise ValueError("US repaired history refused")
                 zero = zero_volume_record(ticker, frame, evidence_lookup if market == "hk" else None)
                 if zero is not None:
                     entry.update(zero)
@@ -132,7 +137,7 @@ def guarded_download(market, expected, downloader, *, individual=None, repair=No
                 continue
             except Exception:
                 pass
-            if repair is None or budget <= 0:
+            if market != "hk" or repair is None or budget <= 0:
                 continue
             budget -= 1
             try:
