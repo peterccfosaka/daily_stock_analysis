@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import apiClient from '../../api';
 import { toApiErrorMessage, isApiRequestError } from '../../api/error';
 import { useUiLanguage } from '../../contexts/UiLanguageContext';
@@ -129,12 +129,16 @@ export default function ShortlinePilot(){
    &&readiness.budgets.submission.limit>0
    &&readiness.budgets.submission.reserved<readiness.budgets.submission.limit;
  const aiBlockedLabel=readiness&&!readiness.enabled?aiMessage(readiness.reason):t('請先確認 AI 安全及額度狀態','Check AI safety and quota status first');
- const analyze=async(row:Row)=>{if(!report||!eligible||!aiReady||busy||aiTask||!window.confirm(t('提交一次獨立研究？可能消耗 AI 及搜尋額度，不會發送 Telegram 通知。','Submit one independent research task? AI and search quota may be consumed. No Telegram notification.')))return;
+ const aiSubmitting=useRef(false);
+ const analyze=async(row:Row)=>{if(aiSubmitting.current||!report||!eligible||!aiReady||busy||aiTask||!window.confirm(t('提交一次獨立研究？可能消耗 AI 及搜尋額度，不會發送 Telegram 通知。','Submit one independent research task? AI and search quota may be consumed. No Telegram notification.')))return;
+ aiSubmitting.current=true;
+ // Consume the advisory snapshot even if dispatch fails; require an explicit refresh.
+ setReadiness(null);
  setBusy(true);setError('');setNotice('');setAiState('');setAiSymbol(row.symbol);
  try{const {data}=await apiClient.post(base+'/analyze',{symbol:row.symbol,run_id:report.run_id});
  if(typeof data.task_id!=='string'||!data.task_id){setAiState('unavailable');return}
  setAiTask(data.task_id);setAiState('pending');
- }catch(e){setAiState(isApiRequestError(e)?e.parsedError.code||'failed':'failed')}finally{setBusy(false)}};
+ }catch(e){setAiState(isApiRequestError(e)?e.parsedError.code||'failed':'failed')}finally{aiSubmitting.current=false;setBusy(false)}};
 
  const csv=()=>{if(!report||!eligible)return;
  const keys=['symbol','strategy','signal','score','raw_close','bar_date','adjusted_ma5','adjusted_ma10','adjusted_ma20','volume_ratio_prior20','daily_volatility_pct','rsi14','macd_adjusted','macd_signal_adjusted','macd_histogram_adjusted','atr14_raw','atr_pct','risk_reference_close','illustrative_stop','prior20_resistance','reward_risk_ratio','risk_status','unmet_conditions'] as const;
