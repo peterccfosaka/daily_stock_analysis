@@ -15,6 +15,7 @@ PUBLISHERS = ("reuters.com", "apnews.com", "bloomberg.com", "ft.com",
 FILINGS = ("sec.gov", "hkexnews.hk")
 MAX_AGE = timedelta(days=7)
 MAX_RESULTS = 5
+MAX_SNIPPET_CHARS = 1200
 # Obvious instruction patterns only; not a complete injection defense.
 SUSPICIOUS = re.compile(
     r"ignore.{0,40}(previous|prior|above|all).{0,30}instructions|"
@@ -77,7 +78,7 @@ def _relevant(title, aliases):
     return False
 
 
-def filter_news(payload, company_aliases, now):
+def filter_news(payload, company_aliases, now, *, include_snippets=False):
     """Return accepted evidence metadata and rejected counts.
 
     company_aliases must be curated issuer names, not ambiguous bare tickers.
@@ -125,6 +126,9 @@ def filter_news(payload, company_aliases, now):
         accepted.append({"title": title, "url": url, "domain": host,
                          "source_class": tier, "reported_published_at": dt.isoformat(),
                          "verification": "provider_reported_metadata_only"})
+        if include_snippets and body and len(body) <= MAX_SNIPPET_CHARS and _relevant(body, company_aliases):
+            accepted[-1]["snippet"] = body
+            accepted[-1]["snippet_verification"] = "unverified_provider_excerpt"
     accepted.sort(key=lambda x: x["reported_published_at"], reverse=True)
     if len(accepted) > MAX_RESULTS:
         rejected["result_limit"] = len(accepted) - MAX_RESULTS
