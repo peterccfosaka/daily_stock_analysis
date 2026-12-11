@@ -92,3 +92,37 @@ for (const language of ['zh', 'en'] as const) {
     await testInfo.attach(`settings-${language}`, { path: screenshot, contentType: 'image/png' });
   });
 }
+
+
+for (const language of ['zh', 'en'] as const) {
+  test(`market section navigation preserves distinct engines: ${language}`, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('dsa.uiLanguage', value), language);
+    const writes: string[] = [];
+    await page.route('**/api/**', async route => {
+      const { pathname } = new URL(route.request().url());
+      if (route.request().method() !== 'GET') writes.push(pathname);
+      if (pathname.endsWith('/auth/status')) return route.fulfill({json:{authEnabled:false,loggedIn:true,setupState:'no_password'}});
+      if (pathname.endsWith('/screening/status')) return route.fulfill({json:{enabled:true,available:false}});
+      if (pathname.endsWith('/pilot/history')) return route.fulfill({json:[]});
+      return route.fulfill({json:{items:[],total:0}});
+    });
+    await page.setViewportSize({width:820,height:1180});
+    await page.goto('/screening');
+    const nav=page.getByRole('navigation',{name:language==='en'?'Screening sections':'選股功能導航'});
+    await expect(nav.getByRole('link')).toHaveCount(3);
+    for (const [id,name] of [
+      ['screening-hk-us',language==='en'?'HK / US short-term screening':'港股／美股短線選股'],
+      ['screening-research',language==='en'?'Research and backtests':'投資研究及回測'],
+      ['screening-cn',language==='en'?'Original A-share screening':'原有 A 股策略選股'],
+    ]) {
+      await expect(page.locator('#'+id)).toHaveCount(1);
+      await nav.getByRole('link',{name,exact:true}).click();
+      await expect(page).toHaveURL(new RegExp('#'+id+'$'));
+    }
+    await page.locator('#screening-cn').getByRole('link',{name:language==='en'?'Go to HK / US screening':'前往港股／美股選股'}).click();
+    await expect(page).toHaveURL(/#screening-hk-us$/);
+    await page.setViewportSize({width:1180,height:820});
+    await expect(nav.getByRole('link')).toHaveCount(3);
+    expect(writes).toEqual([]);
+  });
+}
