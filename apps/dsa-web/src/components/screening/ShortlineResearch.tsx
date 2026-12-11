@@ -25,23 +25,23 @@ const metricKeys = ['terminal_return', 'max_drawdown', 'sharpe', 'sortino', 'pro
 const attrKeys = ['trades', 'net_pnl', 'modeled_costs', 'win_rate', 'profit_factor', 'payoff_ratio', 'avg_win_return', 'avg_loss_magnitude', 'worst_return'];
 const pctKeys = new Set(['terminal_return', 'max_drawdown', 'win_rate', 'average_exposure', 'avg_win_return', 'avg_loss_magnitude', 'worst_return']);
 const metricNames: Record<string, string> = {
-  terminal_return: '淨回報', max_drawdown: '最大回撤', sharpe: 'Sharpe', sortino: 'Sortino', profit_factor: 'Profit Factor',
+  terminal_return: '淨回報', max_drawdown: '最大回撤', sharpe: '夏普比率（Sharpe）', sortino: '索提諾比率（Sortino）', profit_factor: '盈利因子（Profit Factor）',
   win_rate: '勝率', trades: '交易次數', daily_observations: '交易日', modeled_costs: '模擬成本', average_exposure: '平均持倉比例',
   nav: '資產淨值', cash: '現金', market_value: '持倉市值', min_daily_observations: '最少交易日', min_trades: '最少交易次數',
   net_pnl: '淨盈虧', payoff_ratio: '盈虧比', avg_win_return: '平均盈利', avg_loss_magnitude: '平均虧損', worst_return: '最差回報',
 };
 const reportNames: Record<string, string> = {
   portfolio: '原有投資組合基準', portfolio_refresh: '新版投資組合（補全指數）', attribution: '盈利歸因', diagnosis: '交易診斷', experiments: '成本及策略實驗',
-  entry: '入場研究', exit: '離場研究', regime: '市場環境配對', walkforward: 'Walk-forward', cost_stress: '成本壓力測試',
+  entry: '入場研究', exit: '離場研究', regime: '市場環境配對', walkforward: '滾動前推驗證（Walk-forward）', cost_stress: '成本壓力測試',
   cost_diagnostic: '成本診斷', quality: '價格交叉驗證', overlay: '價格修復研究',
 };
 const states: Record<string,string> = {
   available:'可讀取', missing:'未建立', invalid:'無效', complete:'完整', partial_data:'資料不完整',
   exact:'原指數', proxy:'替代指數', unavailable:'未能取得', candidate_only:'僅修復候選', unresolved:'未解決',
-  not_started:'未開始', observing:'觀察中', inconclusive:'未能定論', baseline:'原有策略', adaptive:'自適應策略', thresholds:'驗收門檻',
+  not_started:'未開始', observing:'觀察中', inconclusive:'未能定論', baseline:'原有策略', candidate:'候選策略', adaptive:'自適應策略', thresholds:'驗收門檻',
 };
 const scenarioNames: Record<string,string> = {
-  shrink_pullback_pilot:'縮量回調', trend_recovery_pilot:'趨勢復甦', volume_breakout_pilot:'放量突破',
+  shrink_pullback_pilot:'縮量回踩', trend_recovery_pilot:'趨勢修復', volume_breakout_pilot:'放量突破',
   zero_cost:'零成本', lower_cost:'較低成本', higher_cost:'較高成本', top2_only:'只取首兩項',
   reward_risk:'風險回報比', relative_strength:'相對強度', non_defensive:'非防守環境',
   entry_atr_cap:'入場 ATR 上限', entry_momentum:'入場動能', entry_rsi_band:'入場 RSI 區間',
@@ -151,7 +151,7 @@ function ReportPanel({ id, report, zh }: { id: string; report: Report; zh: boole
     <p className="break-all text-xs opacity-75">{report.filename} {d?.start && d.end ? ' · ' + d.start + ' — ' + d.end : ''}</p>
     {!d ? <p className="text-sm">{zh ? '報告未建立或不可讀，並非零回報。' : 'Report missing or invalid; not a zero return.'}</p> : <>
       {d.metrics && <><div className="my-3 grid grid-cols-2 gap-2 md:grid-cols-4">{metricKeys.map(k => <div className="rounded-lg border border-border p-2" key={k}><div className="text-xs">{zh ? metricNames[k] : k.replaceAll('_', ' ')}</div><strong className="tabular-nums">{fmt(d.metrics?.[k], k)}</strong></div>)}</div><p>{zh ? '模擬交易成本' : 'Modeled transaction costs'}: {fmt(d.modeled_costs)}</p></>}
-      {rows?.length ? <><div className="my-3 grid grid-cols-1 gap-2 lg:grid-cols-2"><Curve rows={rows} field="nav" caption={zh ? '每日 NAV（市場貨幣）' : 'Daily NAV (market currency)'}/><Curve rows={rows} field="drawdown" caption={zh ? '每日回撤' : 'Daily drawdown'}/><Curve rows={rows} field="market_value" caption={zh ? '每日持倉市值' : 'Daily position value'}/></div><p className="text-sm">{zh ? '最後交易日現金' : 'Last session cash'}: {fmt(rows.at(-1)?.cash)} · {zh ? '低於 80% 覆蓋日數' : 'Days below 80% coverage'}: {fmt(d.coverage_days_below_80pct)}</p>
+      {rows?.length ? <><div className="my-3 grid grid-cols-1 gap-2 lg:grid-cols-2"><Curve rows={rows} field="nav" caption={zh ? '每日資產淨值 NAV（市場貨幣）' : 'Daily NAV (market currency)'}/><Curve rows={rows} field="drawdown" caption={zh ? '每日回撤' : 'Daily drawdown'}/><Curve rows={rows} field="market_value" caption={zh ? '每日持倉市值' : 'Daily position value'}/></div><p className="text-sm">{zh ? '最後交易日現金' : 'Last session cash'}: {fmt(rows.at(-1)?.cash)} · {zh ? '低於 80% 覆蓋日數' : 'Days below 80% coverage'}: {fmt(d.coverage_days_below_80pct)}</p>
       <details><summary className="min-h-11 cursor-pointer">{zh ? '每日帳簿' : 'Daily ledger'} ({rows.length})</summary><div className="max-h-80 overflow-auto"><MetricTable zh={zh} keys={['nav','cash','market_value','max_drawdown']} rows={Object.fromEntries(rows.map(r => [r.date, {nav:r.nav,cash:r.cash,market_value:r.market_value,max_drawdown:r.drawdown}]))}/></div></details></> : null}
       {d.benchmarks && <div className="my-3 space-y-2"><h4 className="font-semibold">{zh ? '市場基準（價格回報，不含股息）' : 'Market benchmarks (price return, no dividends)'}</h4>{Object.entries(d.benchmarks).map(([k,b]) => <div className="rounded border border-border p-2 text-sm" key={k}><p>{k} · {statusLabel(b.status,zh)} · {b.provider || '—'} · {b.symbol || '—'}</p><p>{zh ? '指數回報' : 'Benchmark return'} {fmt(b.metrics.terminal_return,'terminal_return')} · {zh ? '相對回報' : 'Excess return'} {fmt(b.excess_terminal_return,'terminal_return')}</p></div>)}</div>}
       {d.scenarios && <><MetricTable zh={zh} keys={[...metricKeys,'modeled_costs','average_exposure']} rows={Object.fromEntries(Object.entries(d.scenarios).map(([k,v]) => [k+' · '+(v.status || '—'),{...v.metrics,modeled_costs:v.modeled_costs??null,average_exposure:v.average_exposure??null}]))}/><p className="text-xs">{zh ? '零交易代表未入市，不代表通過盈利驗證。' : 'Zero trades means no entry, not a profitability pass.'}</p></>}
@@ -159,7 +159,7 @@ function ReportPanel({ id, report, zh }: { id: string; report: Report; zh: boole
       {d.by_exit_reason && <><h4 className="mt-3 font-semibold">{zh ? '逐離場原因（描述性）' : 'By exit reason (descriptive)'}</h4><MetricTable zh={zh} keys={attrKeys} rows={d.by_exit_reason}/></>}
       {d.turnover && <dl className="my-2 text-sm">{Object.entries(d.turnover).map(([k,v]) => <div key={k}><dt>{rowLabel(k,zh)}</dt><dd>{fmt(v)}</dd></div>)}</dl>}
       {d.candidate_count != null && <p className="my-2">{zh ? '修復候選' : 'Repair candidates'}: {d.candidate_count} · {zh ? '仍隔離' : 'Quarantined'}: {d.unresolved_count ?? '—'}</p>}
-      {d.records?.map(r => <article key={r.symbol+r.date} className="my-2 rounded border border-border p-2 text-sm"><strong>{r.symbol} · {r.date} · {statusLabel(r.status,zh)}</strong><p>{r.reason}</p>{Object.entries(r.sources).map(([k,v]) => <p key={k}>{k}: {v}</p>)}</article>)}
+      {d.records?.map(r => <article key={r.symbol+r.date} className="my-2 rounded border border-border p-2 text-sm"><strong>{r.symbol} · {r.date} · {statusLabel(r.status,zh)}</strong><p><ResearchNote value={r.reason} zh={zh}/></p>{Object.entries(r.sources).map(([k,v]) => <p key={k}>{k}: {v}</p>)}</article>)}
       {d.atr_recheck?.map(r => <p className="text-sm" key={r.symbol+r.signal_date}>{r.symbol} · {r.signal_date} · ATR {r.atr_recovered ? (zh?'已恢復（研究）':'recovered (research)') : statusLabel('unresolved',zh)}</p>)}
       {!!d.limitations?.length && <details className="mt-3 text-xs"><summary className="min-h-11 cursor-pointer">{zh ? '研究限制' : 'Limitations'}</summary><ul className="list-disc space-y-1 pl-5">{d.limitations.map((s,i) => <li key={i}><ResearchNote value={s} zh={zh}/></li>)}</ul></details>}
       <a className="mt-3 inline-flex min-h-11 items-center text-sm underline underline-offset-4" href="#research-navigation" onClick={e=>{const el=document.getElementById('research-navigation');if(el){e.preventDefault();el.scrollIntoView({block:'start'});}}}>{zh?'返回研究報告導航':'Back to report navigation'}</a>
@@ -224,7 +224,7 @@ export default function ShortlineResearch() {
         <MetricTable zh={zh} keys={Object.keys(response.holdout.protocol.thresholds)} rows={{thresholds:response.holdout.protocol.thresholds}}/>
         <p className="text-sm">{zh ? '正式策略批准：否。初步通過不等同正式批准。' : 'Live approval: No. A preliminary pass is not live approval.'}</p>
         <ul className="list-disc space-y-1 pl-5 text-xs">{response.holdout.protocol.rules.map(r => <li key={r}><ResearchNote value={r} zh={zh}/></li>)}</ul>
-        {response.holdout.assessment && <><MetricTable zh={zh} keys={metricKeys} rows={{baseline:response.holdout.assessment.baseline_metrics,candidate:response.holdout.assessment.candidate_metrics}}/><p>{[...response.holdout.assessment.data_issues,...response.holdout.assessment.failed_thresholds].join(' · ')}</p></>}
+        {response.holdout.assessment && <><MetricTable zh={zh} keys={metricKeys} rows={{baseline:response.holdout.assessment.baseline_metrics,candidate:response.holdout.assessment.candidate_metrics}}/><p>{[...response.holdout.assessment.data_issues,...response.holdout.assessment.failed_thresholds].map((value,i)=><span key={i}>{i>0?' · ':''}<ResearchNote value={value} zh={zh}/></span>)}</p></>}
       </article>}
     </>}
   </section>;
