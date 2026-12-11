@@ -70,3 +70,24 @@ def test_readiness_endpoint_never_dispatches(tmp_path,monkeypatch):
     assert response["budgets"]=={"available":False}
     queue.assert_not_called()
     assert not (tmp_path/"shortline_history.sqlite3").exists()
+
+
+def test_running_claim_blocks_readiness_even_after_long_interruption(tmp_path):
+    path=tmp_path/"history.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE pilot_ai_research (run_id TEXT,symbol TEXT,created REAL,status TEXT,payload TEXT)")
+        db.execute("INSERT INTO pilot_ai_research VALUES (?,?,?,'running',NULL)",("a"*32,"0700.HK",100000))
+    before=path.read_bytes()
+    for now in (100001,200000,1000000):
+        snapshot=budget_snapshot(path,now)
+        assert snapshot["available"] is True
+        assert snapshot["active_research_claims"]==1
+        assert snapshot["recovery_requires_review"] is True
+        assert snapshot["submission"]["available_now"] is False
+        assert path.read_bytes()==before
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE pilot_ai_research SET status='failed'")
+    snapshot=budget_snapshot(path,1000000)
+    assert snapshot["active_research_claims"]==0
+    assert snapshot["recovery_requires_review"] is False
+    assert snapshot["submission"]["available_now"] is True
