@@ -10,6 +10,7 @@ import re
 from copy import deepcopy
 
 from src.shortline_data_guard import verified
+from src.shortline_research_interpretation import interpret_metrics
 
 METRICS = ("raw_close", "score", "adjusted_ma5", "adjusted_ma10", "adjusted_ma20",
            "volume_ratio_prior20", "daily_volatility_pct", "rsi14",
@@ -131,5 +132,6 @@ def assemble_report(context, payload=None):
             "symbol": context["symbol"], "market": context["market"],
             "bar_date": context["bar_date"], "strategy": context["strategy"],
             "metrics": deepcopy(context["metrics"]), "observations": observations,
+            "interpretation": interpret_metrics(context["metrics"]),
             "news_status": context["news_status"], "evidence": deepcopy(context["evidence"]),
             "limitations": list(LIMITATIONS)}
