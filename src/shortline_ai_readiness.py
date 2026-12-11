@@ -48,10 +48,16 @@ def budget_snapshot(path, now=None):
         count,last = db.execute("SELECT COUNT(*),MAX(created) FROM usage WHERE created>?",
                                 (now-WINDOW_SECONDS,)).fetchone() if "usage" in tables else (0,None)
         submission = entry(MAX_SUBMISSIONS,COOLDOWN_SECONDS,count,last)
+        # A durable running claim may belong to a live or interrupted worker.
+        # Age alone cannot establish termination. Never release it here.
+        active = db.execute("SELECT COUNT(*) FROM pilot_ai_research WHERE status='running'").fetchone()[0] if "pilot_ai_research" in tables else 0
+        if active:
+            submission["available_now"] = False
         providers = {}
         for name,(maximum,cooldown) in LIMITS.items():
             count,last = db.execute("SELECT COUNT(*),MAX(created) FROM pilot_provider_calls WHERE provider=? AND created>?",
                                     (name,now-WINDOW)).fetchone() if "pilot_provider_calls" in tables else (0,None)
             block = db.execute("SELECT until FROM pilot_provider_blocks WHERE provider=?",(name,)).fetchone() if "pilot_provider_blocks" in tables else None
             providers[name] = entry(maximum,cooldown,count,last,block[0] if block else None)
-        return {"available":True,"submission":submission,"providers":providers}
+        return {"available":True,"submission":submission,"providers":providers,
+                "active_research_claims":active,"recovery_requires_review":bool(active)}
