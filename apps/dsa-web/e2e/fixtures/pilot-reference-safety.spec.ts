@@ -29,6 +29,8 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   await pilot.getByRole('combobox',{name:'Pilot market',exact:true}).selectOption('us');
   await pilot.getByRole('button',{name:'Run HK/US screening'}).click();
   await expect(page.getByText('Last verified analysis (read only)',{exact:true})).toBeVisible();
+  await expect(pilot.getByText(/Analysis session: 2026-12-02/)).toBeVisible();
+  await expect(pilot.getByText(/Historical session: 2026-12-01/)).toBeVisible();
   await expect(page.getByRole('cell',{name:'90',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Export CSV',exact:true})).toBeDisabled();
   await page.getByRole('button',{name:'Load reference prices'}).click();
@@ -157,6 +159,8 @@ test('pilot labels switch without changing request identifiers or safety state',
  await expect(tc.getByRole('button',{name:'執行港美股篩選',exact:true})).toBeVisible();
  await expect(tc.getByText('騰訊控股',{exact:true})).toBeVisible();
  await expect(tc.getByRole('cell',{name:'UNKNOWN.HK',exact:true})).toBeVisible();
+ await expect(tc.getByRole('columnheader',{name:'收市價',exact:true}).first()).toBeVisible();
+ await expect(tc.getByRole('columnheader',{name:'成交量比例',exact:true}).first()).toBeVisible();
  await tc.getByRole('button',{name:'卡片',exact:true}).click();
  await expect(tc.getByText('騰訊控股',{exact:true})).toBeVisible();
  await expect(tc.getByRole('heading',{name:/UNKNOWN.HK/})).toBeVisible();
@@ -258,3 +262,34 @@ for(const viewport of [{width:820,height:1180},{width:1180,height:820}]){
   expect(writes.filter(p=>p.endsWith('/pilot/analyze'))).toEqual([]);
  });
 }
+
+
+test('pilot error diagnostics remain bilingual without resubmission',async({page})=>{
+ let submissions=0;
+ await page.addInitScript(()=>localStorage.setItem('dsa.uiLanguage','en'));
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(!path.startsWith('/api/'))return route.continue();
+  let json:unknown={items:[],total:0};
+  if(path.endsWith('/auth/status'))json={authEnabled:false,loggedIn:true,setupState:'no_password'};
+  else if(path.endsWith('/screening/status'))json={enabled:true,available:true};
+  else if(path.endsWith('/screening/strategies'))json={enabled:true,strategies:[]};
+  else if(path.endsWith('/pilot/history'))json=[];
+  else if(path.endsWith('/pilot/run')){submissions++;json={task_id:'diagnostic-fixture'};}
+  else if(path.endsWith('/pilot/tasks/diagnostic-fixture'))return route.fulfill({status:503,json:{detail:'fixture unavailable'}});
+  return route.fulfill({json});
+ });
+ await page.setViewportSize({width:820,height:1180});
+ await page.goto('/screening');
+ const en=page.getByRole('region',{name:'HK/US pilot',exact:true});
+ await en.getByRole('button',{name:'Run HK/US screening'}).click();
+ await expect(en.getByText('Task status unavailable. Check history later.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Switch UI language'}).click();
+ const tc=page.getByRole('region',{name:'港美股短線選股',exact:true});
+ await expect(tc.getByText('未能確認任務狀態，請稍後查看歷史紀錄。',{exact:true})).toBeVisible();
+ await tc.getByText('原始診斷',{exact:true}).click();
+ await expect(tc.getByText('Task status unavailable. Check history later.',{exact:true})).toBeVisible();
+ await page.setViewportSize({width:1180,height:820});
+ await expect(tc.getByText('未能確認任務狀態，請稍後查看歷史紀錄。',{exact:true})).toBeVisible();
+ expect(submissions).toBe(1);
+});
