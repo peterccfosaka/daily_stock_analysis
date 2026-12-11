@@ -8,6 +8,8 @@ from pathlib import Path
 
 from src.shortline_ai_report import METRICS, STRATEGIES, LIMITATIONS
 from src.shortline_news_quality import _source
+from src.shortline_news_cues import TOPICS
+from src.shortline_research_interpretation import interpret_metrics
 
 MAX_PAYLOAD = 65536
 OBSERVATIONS = {"research_limitations", "ma_bullish_order",
@@ -57,8 +59,37 @@ def _project(raw, run_id, symbol):
     if providers["tavily"] not in ("metadata_available","no_acceptable_news","invalid_response","unavailable") or providers["gemini"] not in (
             "validated","output_rejected","unavailable","skipped_insufficient_news"):
         raise ValueError("invalid provider state")
+    cues = r.get("news_cues", [])
+    focus = r.get("news_focus", [])
+    allowed_states = {"insufficient_excerpt","ambiguous_language","mixed_language",
+                      "potential_positive_language","potential_negative_language","no_directional_cue"}
+    if not isinstance(cues,list) or len(cues)>len(evidence):
+        raise ValueError("invalid cues")
+    projected_cues = []
+    ids = set()
+    for cue in cues:
+        eid = cue["evidence_id"]
+        topics = cue["topics"]
+        if (eid not in {e["id"] for e in evidence} or eid in ids
+                or not isinstance(topics,list) or len(topics)>len(TOPICS)
+                or any(not isinstance(t,str) or t not in TOPICS for t in topics)
+                or len(set(topics))!=len(topics)
+                or cue["cue"] not in allowed_states
+                or cue["verification"]!="unverified_lexical_cue"
+                or cue["issuer_impact"]!="not_established"):
+            raise ValueError("invalid cue")
+        ids.add(eid)
+        projected_cues.append({k:cue[k] for k in ("evidence_id","topics","cue","verification","issuer_impact")})
+    eligible = {c["evidence_id"] for c in projected_cues if c["topics"]}
+    if (not isinstance(focus,list) or len(focus)>len(eligible)
+            or any(not isinstance(v,str) or v not in eligible for v in focus)
+            or len(set(focus))!=len(focus)
+            or (focus and r["status"]!="model_validated")):
+        raise ValueError("invalid focus")
     return {k:r[k] for k in ("status","market","bar_date","strategy")}|{
         "metrics":metrics,"observations":observations,"evidence":evidence,
+        "interpretation":interpret_metrics(metrics),"news_cues":projected_cues,"news_focus":focus,
+        "news_fact_check":"not_independently_verified",
         "news_status":news,"provider_status":{k:providers[k] for k in ("gemini","tavily")},
         "limitations":list(LIMITATIONS),"research_only":True,
         "trade_instruction":False,"signal_promotion":False}
