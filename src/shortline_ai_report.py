@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from src.shortline_data_guard import verified
 from src.shortline_research_interpretation import interpret_metrics
+from src.shortline_news_cues import classify_news_cues
 
 METRICS = ("raw_close", "score", "adjusted_ma5", "adjusted_ma10", "adjusted_ma20",
            "volume_ratio_prior20", "daily_volatility_pct", "rsi14",
@@ -68,7 +69,7 @@ def prepare_context(report, symbol, expected, news):
     return {"symbol": symbol, "market": market, "bar_date": str(expected),
             "strategy": row["strategy"], "metrics": metrics,
             "allowed_observations": allowed, "news_status": news["status"],
-            "evidence": evidence}
+            "evidence": evidence, "news_cues": classify_news_cues(items)}
 
 
 def build_prompt(context):
@@ -76,6 +77,16 @@ def build_prompt(context):
     # metadata alone the model cannot support substantive news interpretation.
     data = {k: context[k] for k in ("symbol","market","bar_date","strategy",
                                    "metrics","allowed_observations","news_status")}
+    cues = [c for c in context.get("news_cues", []) if c["topics"]]
+    if cues:
+        data["news_cues"] = cues
+        data["technical_interpretation"] = interpret_metrics(context["metrics"])
+        return ("Select supported technical observation codes and prioritize relevant news evidence IDs. "
+                "Return exactly one JSON object with observations (unique allowed codes) and "
+                "news_focus (unique evidence IDs from news_cues, possibly empty). "
+                "Cues describe unverified language, not facts or issuer impact. "
+                "Do not infer causation, prices, predictions, recommendations or new claims. "
+                "Data: " + json.dumps(data, allow_nan=False, ensure_ascii=False))
     return ("Select relevant observation codes from allowed_observations only. "
             "Return exactly one JSON object with key observations (list of unique codes). "
             "No prose, prices, predictions, recommendations, or other keys. "
@@ -107,13 +118,23 @@ def validate_model_response(payload, context):
         if not isinstance(raw, str) or len(raw) > MAX_MODEL_TEXT:
             raise ValueError("invalid model text")
         result = json.loads(raw, object_pairs_hook=_unique_pairs)
-        if not isinstance(result, dict) or set(result) != {"observations"}:
+        cues = [c for c in context.get("news_cues", []) if c["topics"]]
+        keys = {"observations", "news_focus"} if cues else {"observations"}
+        if not isinstance(result, dict) or set(result) != keys:
             raise ValueError("unexpected output schema")
         values = result["observations"]
         if (not isinstance(values,list) or not values
                 or not all(isinstance(v,str) and v in context["allowed_observations"] for v in values)
                 or len(set(values)) != len(values)):
             raise ValueError("unsupported observations")
+        if cues:
+            focus = result["news_focus"]
+            allowed_ids = {c["evidence_id"] for c in cues}
+            if (not isinstance(focus, list) or len(focus) > len(allowed_ids)
+                    or not all(isinstance(v, str) and v in allowed_ids for v in focus)
+                    or len(set(focus)) != len(focus)):
+                raise ValueError("unsupported evidence reference")
+            return values, focus
         return values
     except (KeyError, TypeError, AttributeError, IndexError, ValueError):
         raise ValueError("model_output_rejected") from None
@@ -122,8 +143,13 @@ def validate_model_response(payload, context):
 def assemble_report(context, payload=None):
     """Keep original values and citations server-owned, even on AI failure."""
     status = "model_validated"
+    focus = []
     try:
-        observations = validate_model_response(payload, context)
+        selected = validate_model_response(payload, context)
+        if isinstance(selected, tuple):
+            observations, focus = selected
+        else:
+            observations = selected
     except ValueError:
         status = "deterministic_fallback"
         observations = list(context["allowed_observations"])
@@ -133,5 +159,7 @@ def assemble_report(context, payload=None):
             "bar_date": context["bar_date"], "strategy": context["strategy"],
             "metrics": deepcopy(context["metrics"]), "observations": observations,
             "interpretation": interpret_metrics(context["metrics"]),
+            "news_cues": deepcopy(context.get("news_cues", [])), "news_focus": focus,
+            "news_fact_check": "not_independently_verified",
             "news_status": context["news_status"], "evidence": deepcopy(context["evidence"]),
             "limitations": list(LIMITATIONS)}
