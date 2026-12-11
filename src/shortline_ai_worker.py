@@ -43,10 +43,10 @@ def run_research(db_path: Path, report: dict, symbol: str, issuer_aliases: tuple
         news = {"status": "provider_unavailable", "evidence": []}
         provider_status["tavily"] = "unavailable"
     else:
-        news = filter_news(raw, issuer_aliases, clock())
+        news = filter_news(raw, issuer_aliases, clock(), include_snippets=True)
         provider_status["tavily"] = news["status"]
     context = checked(news)
-    # Model currently adds only bounded technical observation selection.
+    # Model selects technical observations and eligible news focus IDs only.
     # Do not waste its request if the search could not provide evidence.
     payload = None
     if news["status"] == "metadata_available":
