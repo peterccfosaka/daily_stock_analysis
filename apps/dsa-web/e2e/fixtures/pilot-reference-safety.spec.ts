@@ -323,6 +323,10 @@ test('AI remains blocked for malformed, exhausted or unverified readiness',async
  const ai=pilot.getByRole('button',{name:/AI analysis/});
  const check=pilot.getByRole('button',{name:'Check safety status',exact:true});
  await expect(ai).toBeDisabled();
+ // Positive control: only mocked readiness can enable the button; never click it.
+ response=ready();
+ const initial=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/pilot/ai-readiness'));
+ await check.click();await initial;await expect(ai).toBeEnabled();
  for(const [name,mutate] of [
   ['billing unverified',(r:ReturnType<typeof ready>)=>{r.billing_verified=false;}],
   ['cooldown',(r:ReturnType<typeof ready>)=>{r.budgets.submission.available_now=false;}],
