@@ -97,3 +97,32 @@ def test_unsupported_observation_rejected():
     c=prepare_context(r,SYMBOL,DAY,news())
     assert "ma_bullish_order" not in c["allowed_observations"]
     assert assemble_report(c,model('{"observations":["ma_bullish_order"]}'))["status"]=="deterministic_fallback"
+
+
+def cue_context():
+    n=news()
+    n["evidence"][0].update(snippet="Tencent reported revenue growth",
+                           snippet_verification="unverified_provider_excerpt")
+    return prepare_context(report(),SYMBOL,DAY,n)
+
+def test_model_news_focus_uses_existing_evidence_only():
+    c=cue_context()
+    assert "Tencent reported revenue growth" not in build_prompt(c)
+    assert "news_focus" in build_prompt(c)
+    r=assemble_report(c,model('{"observations":["ma_bullish_order"],"news_focus":["N1"]}'))
+    assert r["status"]=="model_validated"
+    assert r["news_focus"]==["N1"]
+    assert r["news_cues"][0]["issuer_impact"]=="not_established"
+    assert r["news_fact_check"]=="not_independently_verified"
+    assert "snippet" not in r["evidence"][0]
+
+@pytest.mark.parametrize("focus", [["N2"],["N1","N1"],[{"id":"N1"}],"N1",None])
+def test_invalid_focus_rejected(focus):
+    r=assemble_report(cue_context(),model(json.dumps({"observations":["ma_bullish_order"],"news_focus":focus})))
+    assert r["status"]=="deterministic_fallback"
+    assert r["news_focus"]==[]
+
+def test_unverified_news_cannot_be_promoted_to_fact():
+    r=assemble_report(cue_context(),model('{"observations":["ma_bullish_order"],"news_focus":["N1"],"verified":true}'))
+    assert r["status"]=="deterministic_fallback"
+    assert r["news_fact_check"]=="not_independently_verified"
