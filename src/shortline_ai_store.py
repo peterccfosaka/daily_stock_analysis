@@ -68,6 +68,13 @@ def run_saved_research(path: Path, run_id: str, symbol: str, *,
                             (run_id,symbol,now.timestamp()))
         if cursor.rowcount != 1:
             raise ValueError("research_already_claimed")
+        # Serialize distinct research claims across processes sharing this DB.
+        # The new claim is excluded; interrupted claims deliberately block
+        # further work until an independently verified recovery procedure.
+        if db.execute("SELECT 1 FROM pilot_ai_research WHERE status='running' "
+                      "AND NOT (run_id=? AND symbol=?) LIMIT 1",
+                      (run_id,symbol)).fetchone():
+            raise ValueError("pilot_busy")
         # A refused reservation rolls back the new claim, allowing a later
         # explicit submission. No HTTP reservation is consumed by this check.
         if not all(provider_available_in_transaction(db,p,now.timestamp())
