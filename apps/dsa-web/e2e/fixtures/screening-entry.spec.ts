@@ -100,6 +100,7 @@ for (const language of ['zh', 'en'] as const) {
     const writes: string[] = [];
     await page.route('**/api/**', async route => {
       const { pathname } = new URL(route.request().url());
+      if (!pathname.startsWith('/api/')) return route.continue();
       if (route.request().method() !== 'GET') writes.push(pathname);
       if (pathname.endsWith('/auth/status')) return route.fulfill({json:{authEnabled:false,loggedIn:true,setupState:'no_password'}});
       if (pathname.endsWith('/screening/status')) return route.fulfill({json:{enabled:true,available:false}});
